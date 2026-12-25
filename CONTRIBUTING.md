@@ -1,6 +1,6 @@
 # 参与 TouchWeave
 
-项目仍在准备开源。公开仓库、许可证和接收外部代码的方式尚待确认。本指南说明拟采用的协作流程。
+TouchWeave 采用 [Apache-2.0](LICENSE) 许可。欢迎在 [GitHub Issues](https://github.com/yexing17/touchweave/issues) 报告问题，或向 `main` 分支提交 Pull Request。涉及隐私或安全的问题请使用[私密报告渠道](SECURITY.md)。
 
 ## 报告使用问题
 

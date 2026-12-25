@@ -4,7 +4,7 @@
 
 > Mirror your Android device on a PC. Build, customize and share reusable controls for your apps and games.
 
-**项目状态**　开源准备阶段。TouchWeave 是拟用项目名。现有 Windows 原型通过本机 [Scrcpy Mask](https://github.com/AkiChase/scrcpy-mask/releases/tag/v0.9.0) 连接手机无线调试，提供键盘映射、截图标定和离线试键。无线真机验收尚未完成。通用模块编辑、鼠标映射与方案分享仍在设计中。尚未选定许可证或对外发布。
+**项目状态**　开源原型，采用 [Apache-2.0](LICENSE) 许可。现有 Windows 原型通过本机 [Scrcpy Mask](https://github.com/AkiChase/scrcpy-mask/releases/tag/v0.9.0) 连接手机无线调试，提供键盘映射、截图标定和离线试键。无线真机验收尚未完成。通用模块编辑、鼠标映射与方案分享仍在设计中，尚未发布二进制版本。
 
 ## 一套方案可以分开用
 
