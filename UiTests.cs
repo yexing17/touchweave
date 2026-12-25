@@ -23,6 +23,8 @@ class UiTests {
                 w.StartPosition = FormStartPosition.Manual; w.Location = new System.Drawing.Point(-3000, -3000);
                 w.Show(); w.Activate(); Application.DoEvents();
                 Check(w.Library.Profiles.Count == 1 && w.Current != null, "UI 初始化空白本地方案");
+                var isTcp = typeof(TouchWeaveWindow).GetMethod("IsTcpAddress", BindingFlags.Static | BindingFlags.NonPublic);
+                Check((bool)isTcp.Invoke(null, new object[] { "192.168.99.232:5555" }) && (bool)isTcp.Invoke(null, new object[] { "192.168.1.20:37123" }) && !(bool)isTcp.Invoke(null, new object[] { "d33c640f" }) && !(bool)isTcp.Invoke(null, new object[] { "adb-4B151HFAG0AZGK._adb-tls-connect._tcp" }), "UI 区分 USB 序列号与无线 IPv4:端口");
                 Find<Button>(w, "btnLoadSample").PerformClick(); Application.DoEvents();
                 Check(w.Library.Profiles.Count == 2 && w.Current.Public.Id == "reader-basic", "UI 加入阅读器示例方案");
                 int modules = w.Current.Public.Modules.Count;

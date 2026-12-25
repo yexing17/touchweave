@@ -106,7 +106,7 @@ class TouchWeaveWindow : Form, IMessageFilter {
             if (File.Exists(this.libraryPath)) library = TouchWeaveLibrary.Load(this.libraryPath); else library = new TouchWeaveLibrary();
             if (library.Profiles.Count == 0) library.CreateBlank();
             current = library.Profiles[0];
-            Note("就绪。可离线预览，或先连接 Mask 和手机无线调试。");
+            Note("就绪。可离线预览，或先连接 Mask 和手机（USB 或无线调试）。");
         } catch (Exception ex) {
             library = new TouchWeaveLibrary(); library.CreateBlank(); current = library.Profiles[0];
             Note("本地库读取失败，已打开空白库：" + ex.Message);
@@ -144,9 +144,9 @@ class TouchWeaveWindow : Form, IMessageFilter {
         Btn(topPanel, "导出模块", "btnExportModule", 900, 3, 78, 30, delegate { ExportPackage("module"); });
         Btn(topPanel, "迁移旧配置", "btnLegacy", 982, 3, 98, 30, ImportLegacy);
 
-        Lbl(topPanel, "无线连接地址", 10, 42, 88);
+        Lbl(topPanel, "ADB 连接地址", 10, 42, 88);
         addressBox = AddControl(new ComboBox(), topPanel, "addressBox", 100, 37, 205, 28); addressBox.DropDownStyle = ComboBoxStyle.DropDown; addressBox.SelectedIndexChanged += delegate { if (!loading && addressBox.SelectedIndex >= 0) { existingCheck.Checked = true; Note("已选择列表中的设备，将沿用已有 ADB 连接。"); } };
-        existingCheck = AddControl(new CheckBox(), topPanel, "existingCheck", 312, 39, 88, 24); existingCheck.Text = "已有设备";
+        existingCheck = AddControl(new CheckBox(), topPanel, "existingCheck", 312, 39, 88, 24); existingCheck.Text = "已有/USB";
         Lbl(topPanel, "本机端口", 405, 42, 64);
         maskPort = AddControl(new NumericUpDown(), topPanel, "maskPort", 472, 37, 68, 27); maskPort.Minimum = 1; maskPort.Maximum = 65535; maskPort.Value = 27799;
         Btn(topPanel, "刷新设备", "btnRefresh", 548, 36, 82, 29, RefreshDevices);
@@ -162,7 +162,7 @@ class TouchWeaveWindow : Form, IMessageFilter {
         Lbl(topPanel, "示例方案", 550, 73, 64);
         sampleCombo = AddControl(new ComboBox(), topPanel, "sampleCombo", 618, 68, 125, 27); sampleCombo.DropDownStyle = ComboBoxStyle.DropDownList; sampleCombo.Items.Add("横屏阅读器"); sampleCombo.Items.Add("经典 QWE"); sampleCombo.SelectedIndex = 0;
         Btn(topPanel, "加入示例", "btnLoadSample", 750, 68, 82, 29, LoadSample);
-        Lbl(topPanel, "无线调试请分别填写配对地址和连接地址；仅访问本机 Mask。", 848, 73, 295);
+        Lbl(topPanel, "USB 选已有/USB；无线填 IP:端口；仅访问本机 Mask。", 848, 73, 295);
     }
 
     void BuildTabs() {
@@ -295,13 +295,24 @@ class TouchWeaveWindow : Form, IMessageFilter {
             Note("设备列表已刷新，请选择已授权设备（已有设备会自动勾选）。");
         });
     }
+    static bool IsTcpAddress(string s) {
+        if (string.IsNullOrEmpty(s)) return false;
+        int colon = s.IndexOf(':'); if (colon <= 0 || colon != s.LastIndexOf(':') || s.IndexOf('.') <= 0 || s.IndexOf('.') > colon) return false;
+        string portText = s.Substring(colon + 1); int port;
+        if (portText.Length < 1 || portText.Length > 5) return false;
+        foreach (char ch in portText) if (ch < '0' || ch > '9') return false;
+        return int.TryParse(portText, out port) && port >= 1 && port <= 65535;
+    }
     void ConnectMirror() {
-        string addr = addressBox.Text.Trim(); bool ex = existingCheck.Checked;
+        string addr = addressBox.Text.Trim();
+        if (addr.Length == 0) { Note("请填写 USB 序列号或无线 IP:端口，或点「刷新设备」选择目标。"); return; }
+        bool ex = existingCheck.Checked;
+        if (!ex && !IsTcpAddress(addr)) { ex = true; existingCheck.Checked = true; } // USB serial or already connected mDNS device
         RunMask(async delegate(Mask m) { await m.Mirror(addr, ex); SaveConnection(); Note("已请求投屏，请确认 Mask 显示目标手机。进入横屏应用后读取截图。"); });
     }
     void ReadScreenshot() {
         string addr = addressBox.Text.Trim();
-        if (addr.Length == 0) { Note("请先填写无线连接地址或刷新设备列表。"); return; }
+        if (addr.Length == 0) { Note("请先填写 USB 序列号或无线连接地址，或刷新设备列表。"); return; }
         RunMask(async delegate(Mask m) {
             Bitmap bmp = await m.Screenshot(addr);
             if (bmp.Width <= bmp.Height || bmp.Width > 16384) { bmp.Dispose(); throw new Exception("当前仅支持横屏画面，请先横屏显示应用。"); }

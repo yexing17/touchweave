@@ -44,7 +44,7 @@ public class Mask : IDisposable {
         var parts=address.Split(':');
         int port;
         if (parts.Length!=2 || !Regex.IsMatch(parts[0],@"^([0-9]{1,3}\.){3}[0-9]{1,3}$") || parts[0].Split('.').Any(x=>int.Parse(x)>255 || (x.Length>1 && x[0]=='0')) || !Regex.IsMatch(parts[1],@"^[1-9][0-9]{0,4}$") || !int.TryParse(parts[1],out port) || port>65535)
-            throw new Exception("请输入手机无线调试的 IPv4 地址和端口，如 192.168.1.20:37123");
+            throw new Exception("请输入无线调试的 IPv4:端口，或勾选「已有/USB」使用已连接的 USB/ADB 设备");
     }
     async Task<byte[]> Request(string route, object body) {
         string url="http://"+origin+"/api/device/"+route;
@@ -95,7 +95,7 @@ public class Mask : IDisposable {
             }
             await Task.Delay(250);
         }
-        throw new Exception("设备未就绪，检查授权和连接端口。若系统分配了其他序列号，请选已有设备并刷新");
+        throw new Exception("设备未就绪，检查 USB 授权或无线连接。请刷新设备列表并选择目标；USB 序列号会走「已有设备」路径");
     }
     public async Task<Bitmap> Screenshot(string id) {
         Only((await List()).controlled_devices,id);
