@@ -437,7 +437,7 @@ class TouchWeaveWindow : Form, IMessageFilter {
                 string port = info != null && i < info.InputPorts.Length ? info.InputPorts[i] : null;
                 if (port == null) { ShowBindingRow(i, null, null, null, false); continue; }
                 string key = PortRef.Make(id, port); bool applicable = ModuleTypes.PortValid(eff, port, true); string bind = applicable ? current.EffectiveBinding(key) : null;
-                string text = !applicable ? "不适用" : (bind ?? "点击绑定"); if (applicable && current.PersonalBindings.ContainsKey(key)) text += "  *个人";
+                string text = !applicable ? "不适用" : (bind == null ? "点击绑定" : InputCode.Display(bind)); if (applicable && current.PersonalBindings.ContainsKey(key)) text += "  *个人";
                 ShowBindingRow(i, port, text, key, applicable);
                 bindClear[i].Enabled = applicable && (bind != null || current.PersonalBindings.ContainsKey(key));
             }
@@ -644,13 +644,18 @@ class TouchWeaveWindow : Form, IMessageFilter {
     }
     public bool PreFilterMessage(ref Message m) {
         if (ActiveForm != this) return false;
-        int msg = m.Msg; bool kd = msg == 0x100, ku = msg == 0x101; bool md = msg == 0x201 || msg == 0x204 || msg == 0x207 || msg == 0x20B; bool mu = msg == 0x202 || msg == 0x205 || msg == 0x208 || msg == 0x20C;
+        int msg = m.Msg; bool sysKd = msg == 0x104, sysKu = msg == 0x105;
+        bool kd = msg == 0x100 || sysKd, ku = msg == 0x101 || sysKu; bool md = msg == 0x201 || msg == 0x204 || msg == 0x207 || msg == 0x20B; bool mu = msg == 0x202 || msg == 0x205 || msg == 0x208 || msg == 0x20C;
+        Keys reported = (Keys)m.WParam.ToInt32();
+        // Alt arrives as WM_SYSKEYDOWN/WM_SYSKEYUP with VK_MENU (or VK_LMENU/VK_RMENU).
+        bool altKey = reported == Keys.Menu || reported == Keys.LMenu || reported == Keys.RMenu;
         if (capturePort != null) {
             if (mu) return true;
             if (md) { string mn = MouseName(msg, m.WParam, true); if (mn != null) CaptureInput(mn); return true; }
             if (ku) return true;
             if (kd) {
-                Keys key = (Keys)m.WParam.ToInt32();
+                if (sysKd && !altKey) return false; // leave Alt+other shortcuts to Windows
+                Keys key = altKey ? Keys.Menu : reported;
                 if (key == Keys.Escape) { capturePort = null; Note("已取消改键。"); RefreshDetails(); return true; }
                 if ((m.LParam.ToInt64() & (1L << 30)) != 0) return true;
                 CaptureInput("keyboard:" + key.ToString()); return true;
@@ -659,13 +664,16 @@ class TouchWeaveWindow : Form, IMessageFilter {
         }
         if (runningSession != null) {
             if (kd) {
-                Keys k = (Keys)m.WParam.ToInt32();
+                if (sysKd && !altKey) return false;
+                Keys k = altKey ? Keys.Menu : reported;
                 if (k == Keys.F12 || k == Keys.Escape) { StopRun("已停止键位"); return true; }
                 if ((m.LParam.ToInt64() & (1L << 30)) != 0) return true;
             }
             if (kd || ku) {
-                if ((Control.ModifierKeys & Keys.Alt) != 0) return false;
-                Keys k = (Keys)m.WParam.ToInt32(); string canonical;
+                if (sysKu && !altKey) return false;
+                Keys k = altKey ? Keys.Menu : reported;
+                if (k != Keys.Menu && (Control.ModifierKeys & Keys.Alt) != 0) return false;
+                string canonical;
                 if (InputCode.TryNormalize("keyboard:" + k.ToString(), out canonical)) { runningSession.Feed(canonical, kd); UpdateHeld(); return true; }
                 return false;
             }

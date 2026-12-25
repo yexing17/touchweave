@@ -55,6 +55,11 @@ class UiTests {
                 Key(w, Keys.W, true); Key(w, Keys.Q, true); Key(w, Keys.E, true); Key(w, Keys.E, false); Key(w, Keys.Up, true); Key(w, Keys.Up, false); Key(w, Keys.Up, true); Key(w, Keys.Up, false); Key(w, Keys.Q, false); Key(w, Keys.W, false);
                 log = Find<TextBox>(w, "logBox").Text;
                 Check(log.Split(new[] { "boost.point" }, StringSplitOptions.None).Length >= 4 && !log.Contains("hold.point"), "UI QWE 离线日志含两次小喷且 W 不产生触摸");
+                Key(w, Keys.R, true); Key(w, Keys.R, false);
+                var sysDown = Message.Create(w.Handle, 0x104, (IntPtr)(int)Keys.Menu, IntPtr.Zero); w.PreFilterMessage(ref sysDown);
+                var sysUp = Message.Create(w.Handle, 0x105, (IntPtr)(int)Keys.Menu, IntPtr.Zero); w.PreFilterMessage(ref sysUp);
+                log = Find<TextBox>(w, "logBox").Text;
+                Check(log.Contains("reset.point") && log.Contains("skill.point"), "UI QWE 离线日志含复位 R 与技能 Alt");
                 Find<Button>(w, "btnStop").PerformClick(); Application.DoEvents();
                 // Add custom binding through UI capture state: select added module row and click its bind button.
                 Check(w.Current.Public.FindModule("pair") == null, "UI 模块库作用域独立");
@@ -63,7 +68,7 @@ class UiTests {
                 using (var bmp = new Bitmap(2400, 1080)) setShot.Invoke(w, new object[] { bmp, "127.0.0.1:5555" });
                 Application.DoEvents();
                 var calCombo = Find<ComboBox>(w, "calCombo");
-                Check(calCombo.Items.Count == 6, "UI 截图加载后列出六个必要标定目标");
+                Check(calCombo.Items.Count == 8, "UI 截图加载后列出八个必要标定目标");
                 var confirm = Find<Button>(w, "btnConfirmCal");
                 for (int i = 0; i < calCombo.Items.Count; i++) { calCombo.SelectedIndex = i; Application.DoEvents(); if (confirm.Enabled) confirm.PerformClick(); Application.DoEvents(); }
                 var dev = DeviceContext.FromFull("127.0.0.1:5555", 2400, 1080);

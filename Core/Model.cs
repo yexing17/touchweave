@@ -38,7 +38,7 @@ public class InputCode {
             }
             string actual = Enum.GetName(typeof(Keys), key);
             if (!string.Equals(actual, name, StringComparison.OrdinalIgnoreCase)) { error = "未定义的键盘按键 '" + raw + "'"; return false; }
-            if (key == Keys.Escape || key == Keys.F12 || key == Keys.Menu || key == Keys.LWin || key == Keys.RWin) {
+            if (key == Keys.Escape || key == Keys.F12 || key == Keys.LWin || key == Keys.RWin) {
                 error = "保留键不可映射：" + actual; return false;
             }
             canonical = "keyboard:" + actual; return true;
@@ -52,6 +52,7 @@ public class InputCode {
     }
     public static bool TryNormalize(string raw, out string canonical) { string error; return TryNormalize(raw, out canonical, out error); }
     public static bool IsMouse(string canonical) { return canonical != null && canonical.StartsWith("mouse:", StringComparison.Ordinal); }
+    public static string Display(string canonical) { return canonical == "keyboard:Menu" ? "Alt" : canonical; }
     public static Keys ToKeys(string canonical) {
         if (canonical == null || !canonical.StartsWith("keyboard:", StringComparison.Ordinal)) return Keys.None;
         Keys k; Enum.TryParse<Keys>(canonical.Substring(9), true, out k); return k;

@@ -145,6 +145,7 @@ class SpecTests {
         var q2 = QweLocal(); var dev2 = DeviceForFrame("qwe-device", q2.Public.Frame);
         var un = RuntimeFactory.BuildLive(q2, dev2, new OutputCapabilities(), null); Check(!un.Success && un.Errors.Count > 0, "T12 未确认公共目标不能真机启用");
         Throws(delegate { new LocalProfile(ToProfile(ShareFormat.Parse(ExampleBlocks()[0]))).SetBinding("previous.press", "keyboard:Escape"); }, typeof(ArgumentException), "T12 保留键不可绑定");
+        string altCanonical, altError; Check(InputCode.TryNormalize("keyboard:Menu", out altCanonical, out altError) && altCanonical == "keyboard:Menu" && InputCode.Display(altCanonical) == "Alt", "T12 Alt 可作为单键映射");
     }
 
     static void T13() {
