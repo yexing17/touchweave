@@ -1,6 +1,6 @@
 # 模块与输入引擎 · 目标规格
 
-[项目规格](../../SPEC.md) · [分享格式](sharing.md) · [示例](../examples/packs.md)。下文描述规划，不代表现有 C# 原型已经实现。
+[项目规格](../../SPEC.md) · [分享格式](sharing.md) · [示例](../examples/packs.md)。`develop` 的 `Core/` 与 `TouchWeave.exe` 已实现本文的模块引擎、编辑和离线行为；旧 `SpeedKeys.exe` 仍为固定角色原型。真机适配与延迟验收待完成。
 
 ## 组合方式
 

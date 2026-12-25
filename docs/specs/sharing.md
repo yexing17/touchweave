@@ -1,6 +1,6 @@
 # 方案、分享包与个人校准 · 格式 v1 草案
 
-[模块定义](modules.md) · [样例](../examples/packs.md) · [测试手册](../TESTING.md)。这是拟议的数据交换规范。当前 `SpeedKeys.exe` 无法直接导入此格式。
+[模块定义](modules.md) · [样例](../examples/packs.md) · [测试手册](../TESTING.md)。`develop` 的 `TouchWeave.exe` 与 `Core/` 已实现所列格式、严格校验、导出、预览合并、版本回退和旧配置迁移；旧 `SpeedKeys.exe` 仍只读写自己的 `profile.json`。
 
 ## 一、四种文件
 

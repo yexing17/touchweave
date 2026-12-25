@@ -1,6 +1,6 @@
 # TouchWeave 产品与工程规格
 
-草案 0.2 · 2026-12-25 · 规划阶段。草案号、软件版本和分享格式版本分别管理。
+草案 0.2 · 2026-12-25 · 实现阶段（离线核心）。草案号、软件版本和分享格式版本分别管理。
 
 **中文简介**　Android 真机投屏与输入映射工具。按应用组合触控模块，自定义并分享键位、屏幕布局和完整方案。
 
@@ -22,7 +22,7 @@
 | 分享 | 旧配置含设备信息，不可直接公开 | 文件导入导出、差异预览、冲突处理、回退、旧版迁移 |
 | 应用 | [经典键位样例](docs/examples/qqspeed.md) | [阅读器与竞速两套样例](docs/examples/packs.md)使用同一格式。示例可移除，移除后仍可从空白方案开始 |
 
-旧文件名 `SpeedKeys.exe` 和旧 `profile.json` 目前不变。原型的 NET、KEY、CFG、CAL、UI、ERR 编号和接口细节保存在[行为基线](docs/prototype.md)。RACE 编号保留在[应用示例](docs/examples/qqspeed.md)。以下为尚未实现的目标规格。
+旧文件名 `SpeedKeys.exe` 和旧 `profile.json` 保持可用。原型的 NET、KEY、CFG、CAL、UI、ERR 编号和接口细节保存在[行为基线](docs/prototype.md)；RACE 编号保留在[应用示例](docs/examples/qqspeed.md)。`develop` 分支新增 `TouchWeave.exe`、`Core/` 通用引擎、严格分享格式、本地方案库与编辑界面：T10–T18 已有自动化离线测试；真实手机无线直连、延迟和高阶技巧（T01–T09）仍待真机验收。
 
 ## 3. 用户工作流
 

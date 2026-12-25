@@ -112,13 +112,14 @@ public class Mask : IDisposable {
         }
         throw new Exception("设备通知过大");
     }
-    public async Task Open(Profile p) {
+    public Task Open(Profile p) { return Open(p.Address, p.Width, p.Height); }
+    public async Task Open(string address, int width, int height) {
         using(var timeout=new CancellationTokenSource(5000)) {
             await ws.ConnectAsync(new Uri("ws://"+origin+"/api/ws/connect"),timeout.Token);
             var first=await Receive(timeout.Token);
-            var d=Only(first.devices,p.Address);
+            var d=Only(first.devices,address);
             session=d.scid;
-            if (d.socket_ids==null || !d.socket_ids.Contains("main_video") || d.device_size==null || d.device_size.Length!=2 || d.device_size[0]<=d.device_size[1] || d.device_size[1]<=0 || Math.Abs((double)d.device_size[0]*p.Height/(d.device_size[1]*p.Width)-1)>0.02)
+            if (d.socket_ids==null || !d.socket_ids.Contains("main_video") || d.device_size==null || d.device_size.Length!=2 || d.device_size[0]<=d.device_size[1] || d.device_size[1]<=0 || width<=0 || height<=0 || Math.Abs((double)d.device_size[0]*height/(d.device_size[1]*width)-1)>0.02)
                 throw new Exception("屏幕方向或比例不匹配，请确认主屏横屏投屏并重新截图");
         }
     }

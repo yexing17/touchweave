@@ -17,7 +17,7 @@ TouchWeave 采用 [Apache-2.0](LICENSE) 许可。欢迎在 [GitHub Issues](https
 
 ## 贡献应用方案或模块
 
-分享能力仍在规格阶段。请先查[模块目录](docs/specs/modules.md)、[交换格式](docs/specs/sharing.md)和[四种包的样例](docs/examples/packs.md)。
+通用引擎、编辑器和本地文件分享已在 `develop` 的 `Core/` 与 `TouchWeave.exe` 中实现离线行为，真机适配仍待验收。请先查[模块目录](docs/specs/modules.md)、[交换格式](docs/specs/sharing.md)和[四种包的样例](docs/examples/packs.md)。
 
 - 新应用优先通过新增方案适配。只贡献一种操作时提供单模块，说明需要绑定哪些输入和目标。只调整键盘或屏幕位置时提交对应局部包。
 - 方案说明列出适用场景、所需模块版本、参考比例、预期输入顺序、已测与未测项。不要把专有应用名或专用角色写进通用引擎。

@@ -40,11 +40,6 @@ public class Profile {
     }
 }
 
-public class TouchEvent {
-    public string type = "InjectTouchEvent", action;
-    public int pointer_id, x, y, w, h;
-}
-
 public class Driver {
     readonly Dictionary<Keys,int> keys;
     readonly HashSet<int> held = new HashSet<int>();

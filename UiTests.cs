@@ -1,0 +1,80 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Drawing;
+using System.Windows.Forms;
+
+class UiTests {
+    static int count;
+    static void Check(bool ok, string name) { if (!ok) throw new Exception("失败：" + name); Console.WriteLine("OK " + name); count++; }
+    static T Find<T>(Control root, string name) where T : Control {
+        var found = root.Controls.Find(name, true); if (found.Length != 1 || !(found[0] is T)) throw new Exception("找不到控件 " + name);
+        return (T)found[0];
+    }
+    static void Key(TouchWeaveWindow form, Keys key, bool down) {
+        var msg = Message.Create(form.Handle, down ? 0x100 : 0x101, (IntPtr)(int)key, IntPtr.Zero);
+        form.PreFilterMessage(ref msg);
+    }
+    [STAThread] static void Main() {
+        string libPath = Path.Combine(Path.GetTempPath(), "touchweave-ui-" + Guid.NewGuid().ToString("N") + ".json");
+        try {
+            using (var w = new TouchWeaveWindow(libPath)) {
+                w.StartPosition = FormStartPosition.Manual; w.Location = new System.Drawing.Point(-3000, -3000);
+                w.Show(); w.Activate(); Application.DoEvents();
+                Check(w.Library.Profiles.Count == 1 && w.Current != null, "UI 初始化空白本地方案");
+                Find<Button>(w, "btnLoadSample").PerformClick(); Application.DoEvents();
+                Check(w.Library.Profiles.Count == 2 && w.Current.Public.Id == "reader-basic", "UI 加入阅读器示例方案");
+                int modules = w.Current.Public.Modules.Count;
+                Find<Button>(w, "btnAddModule").PerformClick(); Application.DoEvents();
+                Check(w.Current.Public.Modules.Count == modules + 1, "UI 添加模块");
+                Find<Button>(w, "btnCopyModule").PerformClick(); Application.DoEvents();
+                Check(w.Current.Public.Modules.Count == modules + 2, "UI 复制模块");
+                Find<Button>(w, "btnUndo").PerformClick(); Application.DoEvents();
+                Check(w.Current.Public.Modules.Count == modules + 1, "UI 撤销复制");
+                Check(File.Exists(libPath), "UI 本地库自动保存");
+                // Add a valid binding to the new module, enable it, and test offline preview via real window messages.
+                string newId = w.Current.Public.Modules.Last().Id;
+                w.Current.SetBinding(newId + ".press", "keyboard:Left"); // conflicts with previous; use another key
+                w.Current.SetBinding(newId + ".press", "keyboard:Z"); w.Current.SetPublicTarget(newId + ".point", 0.5, 0.5); w.Current.SetEnabled(newId, false);
+                // Offline preview of reader sample (Left/Right)
+                Find<Button>(w, "btnOffline").PerformClick(); Application.DoEvents(); w.Activate(); Application.DoEvents();
+                Check(w.ClientSize.Height == 135 && Find<Button>(w, "btnStop").Enabled, "UI 离线预览进入紧凑置顶条");
+                Key(w, Keys.Left, true); Key(w, Keys.Left, false); Key(w, Keys.Right, true); Key(w, Keys.Right, false);
+                string log = Find<TextBox>(w, "logBox").Text;
+                Check(log.Contains("Down") && log.Contains("previous.point") && log.Contains("next.point"), "UI 离线预览产生 contact 事件");
+                Find<Button>(w, "btnStop").PerformClick(); Application.DoEvents();
+                Check(!Find<Button>(w, "btnStop").Enabled && w.ClientSize.Height > 400, "UI 停止恢复编辑窗口");
+                // Load QWE sample and verify W state + Up double click logs.
+                Find<ComboBox>(w, "sampleCombo").SelectedIndex = 1; Find<Button>(w, "btnLoadSample").PerformClick(); Application.DoEvents();
+                Check(w.Current.Public.Id == "qqspeed-classic", "UI 加入经典 QWE 示例");
+                Find<TextBox>(w, "logBox").Text = "";
+                Find<Button>(w, "btnOffline").PerformClick(); Application.DoEvents(); w.Activate(); Application.DoEvents();
+                Key(w, Keys.W, true); Key(w, Keys.Q, true); Key(w, Keys.E, true); Key(w, Keys.E, false); Key(w, Keys.Up, true); Key(w, Keys.Up, false); Key(w, Keys.Up, true); Key(w, Keys.Up, false); Key(w, Keys.Q, false); Key(w, Keys.W, false);
+                log = Find<TextBox>(w, "logBox").Text;
+                Check(log.Split(new[] { "boost.point" }, StringSplitOptions.None).Length >= 4 && !log.Contains("hold.point"), "UI QWE 离线日志含两次小喷且 W 不产生触摸");
+                Find<Button>(w, "btnStop").PerformClick(); Application.DoEvents();
+                // Add custom binding through UI capture state: select added module row and click its bind button.
+                Check(w.Current.Public.FindModule("pair") == null, "UI 模块库作用域独立");
+                // Calibration tab smoke: full QWE screenshot matching the reference aspect; confirm every target.
+                var setShot = typeof(TouchWeaveWindow).GetMethod("SetScreenshot", BindingFlags.Instance | BindingFlags.NonPublic);
+                using (var bmp = new Bitmap(2400, 1080)) setShot.Invoke(w, new object[] { bmp, "127.0.0.1:5555" });
+                Application.DoEvents();
+                var calCombo = Find<ComboBox>(w, "calCombo");
+                Check(calCombo.Items.Count == 6, "UI 截图加载后列出六个必要标定目标");
+                var confirm = Find<Button>(w, "btnConfirmCal");
+                for (int i = 0; i < calCombo.Items.Count; i++) { calCombo.SelectedIndex = i; Application.DoEvents(); if (confirm.Enabled) confirm.PerformClick(); Application.DoEvents(); }
+                var dev = DeviceContext.FromFull("127.0.0.1:5555", 2400, 1080);
+                Check(CalibrationManager.Evaluate(w.Current, dev).Ready, "UI 逐个确认公共位置后校准就绪");
+                calCombo.SelectedIndex = 0; Application.DoEvents(); Find<Button>(w, "btnClearCal").PerformClick(); Application.DoEvents();
+                Check(!CalibrationManager.Evaluate(w.Current, dev).Ready, "UI 清除单个校准后不能直接启用");
+            }
+            using (var w2 = new TouchWeaveWindow(libPath)) { Check(w2.Library.Profiles.Count == 3 && w2.Library.Profiles.Any(p => p.Public.Id == "reader-basic") && w2.Library.Profiles.Any(p => p.Public.Id == "qqspeed-classic") && w2.Current != null, "UI 重启加载本地库"); }
+        } finally {
+            if (File.Exists(libPath)) File.Delete(libPath);
+            if (File.Exists(libPath + ".connection.json")) File.Delete(libPath + ".connection.json");
+            if (File.Exists(libPath + ".bak")) File.Delete(libPath + ".bak");
+        }
+        Console.WriteLine(count + " UI tests passed");
+    }
+}

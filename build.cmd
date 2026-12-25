@@ -5,8 +5,14 @@ if not exist bin mkdir bin
 set "CSC=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%SystemRoot%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
 set "FLAGS=/nologo /codepage:65001 /optimize+ /r:System.Net.Http.dll /r:System.Web.Extensions.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll"
-"%CSC%" %FLAGS% /target:winexe /out:bin\SpeedKeys.exe Controls.cs Mask.cs Window.cs || exit /b 1
+set "CORE=Core\StrictJson.cs Core\Model.cs Core\Calibration.cs Core\LocalProfile.cs Core\Runtime.cs Core\Sharing.cs Core\Library.cs Core\Import.cs Core\Legacy.cs Core\Samples.cs TouchEvent.cs"
+"%CSC%" %FLAGS% /target:winexe /out:bin\TouchWeave.exe %CORE% Controls.cs Mask.cs TouchWeaveWindow.cs || exit /b 1
+"%CSC%" %FLAGS% /target:winexe /out:bin\SpeedKeys.exe Controls.cs Mask.cs TouchEvent.cs Window.cs || exit /b 1
 if /i not "%~1"=="test" exit /b 0
-"%CSC%" %FLAGS% /target:exe /main:Tests /out:bin\Tests.exe Controls.cs Mask.cs Window.cs Tests.cs || exit /b 1
-bin\Tests.exe
+"%CSC%" %FLAGS% /target:exe /main:Tests /out:bin\Tests.exe Controls.cs Mask.cs TouchEvent.cs Window.cs Tests.cs || exit /b 1
+"%CSC%" %FLAGS% /target:exe /out:bin\SpecTests.exe %CORE% SpecTests.cs || exit /b 1
+"%CSC%" %FLAGS% /target:exe /main:UiTests /out:bin\UiTests.exe %CORE% Controls.cs Mask.cs TouchWeaveWindow.cs UiTests.cs || exit /b 1
+bin\Tests.exe || exit /b 1
+bin\SpecTests.exe || exit /b 1
+bin\UiTests.exe || exit /b 1
 exit /b %errorlevel%
