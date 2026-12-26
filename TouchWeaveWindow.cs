@@ -94,7 +94,9 @@ class TouchWeaveWindow : Form, IMessageFilter {
         using (var w = new TouchWeaveWindow()) { Application.AddMessageFilter(w); Application.Run(w); }
     }
 
-    public TouchWeaveWindow(string libraryPath = null) {
+    readonly Func<int, Task> prepareMask;
+    public TouchWeaveWindow(string libraryPath = null, Func<int, Task> prepareMask = null) {
+        this.prepareMask = prepareMask;
         this.libraryPath = libraryPath ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "touchweave-library.json");
         connectionPath = this.libraryPath + ".connection.json";
         Text = "TouchWeave · 通用输入映射"; Font = new Font("Microsoft YaHei UI", 9.5f);
@@ -106,7 +108,7 @@ class TouchWeaveWindow : Form, IMessageFilter {
             if (File.Exists(this.libraryPath)) library = TouchWeaveLibrary.Load(this.libraryPath); else library = new TouchWeaveLibrary();
             if (library.Profiles.Count == 0) library.CreateBlank();
             current = library.Profiles[0];
-            Note("就绪。可离线预览，或先连接 Mask 和手机（USB 或无线调试）。");
+            Note(prepareMask == null ? "就绪。可离线预览，或先连接 Mask 和手机（USB 或无线调试）。" : "单文件版已就绪。插入手机后点「刷新设备」自动启动投屏服务，或直接离线预览。");
         } catch (Exception ex) {
             library = new TouchWeaveLibrary(); library.CreateBlank(); current = library.Profiles[0];
             Note("本地库读取失败，已打开空白库：" + ex.Message);
@@ -275,6 +277,11 @@ class TouchWeaveWindow : Form, IMessageFilter {
         } catch { }
     }
     async Task RunMaskCore(int port, Func<Mask, Task> action) {
+        if (prepareMask != null) {
+            Note("正在准备本机投屏服务，首次启动需要几秒钟…");
+            await prepareMask(port);
+            if (closing || IsDisposed) return;
+        }
         using (var m = new Mask(port)) await action(m);
     }
     void RunMask(Func<Mask, Task> action) {

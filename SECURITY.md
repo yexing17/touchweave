@@ -18,7 +18,7 @@ Esc、F12 和停止按钮结束本地输入。失焦时控制器尝试抬手。�
 
 导出从公共基线 `Public` 按类型白名单组装，不包含个人改键、个人显示名、启停覆盖、设备标识、连接信息、截图、日志、用户路径、历史记录或本机校准。方案名称、作者和许可等自由文本仍需作者手动检查。旧 `SpeedKeys.exe` 的 `profile.json` 不具备这一隔离；迁移后旧像素坐标只进入本地标定草稿，需手动确认后才能使用。
 
-TouchWeave 本地库保存于程序旁的 `touchweave-library.json`，连接地址与 Mask 端口另存 `touchweave-library.json.connection.json`；两者都是本地私有文件，请勿公开。
+普通构建在程序旁保存本地库 `touchweave-library.json` 和连接文件 `touchweave-library.json.connection.json`。单文件版将这两个文件保存在 `%LOCALAPPDATA%\TouchWeave`。两者都是本地私有文件，请勿公开。单文件版仅嵌入经核对的原版 Mask 包、微软运行库与许可声明，首次启动内置服务前会校验释放的文件。Mask 自身仍使用当前 Windows 用户的 Mask 设置。
 
 ## 报告问题
 
