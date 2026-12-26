@@ -29,7 +29,8 @@ jobs:
             os: ubuntu-latest
             layers: compile,unit,synthetic,loopback,legacy,window,real_device
           - id: macos-arm64
-            os: macos-14
+            # macos-15 is the supported Apple Silicon (arm64) runner image.
+            os: macos-15
             layers: compile,unit,synthetic,loopback,legacy,window,real_device
     steps:
       - name: Checkout
