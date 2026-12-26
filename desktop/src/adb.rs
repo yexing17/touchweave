@@ -115,6 +115,7 @@ pub fn list(dir: &Path) -> io::Result<Vec<Device>> {
 pub struct Tunnel {
     dir: std::path::PathBuf,
     id: u64,
+    serial: String,
     remote: String,
     socket: String,
     port: Option<u16>,
@@ -122,15 +123,16 @@ pub struct Tunnel {
     pushed: bool,
     forward_attempted: bool,
 }
-fn owned_forwards(list: &str, socket: &str) -> Vec<String> {
+fn owned_forwards(list: &str, serial: &str, socket: &str) -> Vec<String> {
     let expected = format!("localabstract:{socket}");
     list.lines()
         .filter_map(|line| {
             let mut cols = line.split_whitespace();
-            let _serial = cols.next()?;
+            let line_serial = cols.next()?;
             let local = cols.next()?;
             let remote = cols.next()?;
-            (remote == expected && local.starts_with("tcp:")).then(|| local.to_owned())
+            (line_serial == serial && remote == expected && local.starts_with("tcp:"))
+                .then(|| local.to_owned())
         })
         .collect()
 }
@@ -175,7 +177,7 @@ impl Drop for Tunnel {
             let id = self.id.to_string();
             let list = run_bounded(adb(&self.dir, None).args(["-t", &id, "forward", "--list"]));
             if let Ok(list) = list {
-                for local in owned_forwards(&list, &self.socket) {
+                for local in owned_forwards(&list, &self.serial, &self.socket) {
                     let _ = run_bounded(
                         adb(&self.dir, None).args(["-t", &id, "forward", "--remove", &local]),
                     );
@@ -216,6 +218,7 @@ impl Tunnel {
         let mut tunnel = Self {
             dir: dir.to_owned(),
             id,
+            serial: device.serial.clone(),
             remote: remote.clone(),
             socket: socket.clone(),
             port: None,
@@ -341,9 +344,14 @@ impl Tunnel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
+    use std::{
+        io::Write,
+        net::TcpListener,
+        path::PathBuf,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
     };
     fn sleeper() -> Command {
         #[cfg(windows)]
@@ -397,25 +405,163 @@ mod tests {
     fn isolated_dir() -> std::path::PathBuf {
         std::env::temp_dir().join(format!("touchweave-test-no-adb-{}", std::process::id()))
     }
+    const FAKE_ADB_SOURCE: &str = include_str!("../tests/fixtures/fake_adb.rs");
+    fn staged_server_dir() -> Option<PathBuf> {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/m0-win64");
+        dir.join("scrcpy-server").is_file().then_some(dir)
+    }
+    fn fake_device() -> Device {
+        Device {
+            serial: "FAKE123".into(),
+            transport: 42,
+            name: "Fake Phone".into(),
+            status: "device".into(),
+            usb: true,
+        }
+    }
+    fn free_port() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+    struct FakeEnv {
+        dir: PathBuf,
+    }
+    impl FakeEnv {
+        /// Returns None when the staged official scrcpy-server is unavailable
+        /// (for example on Linux/macOS jobs without the Windows staging step).
+        fn new(name: &str) -> Option<Self> {
+            let server_dir = staged_server_dir()?;
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "touchweave-fake-adb-{}-{}-{}",
+                name,
+                std::process::id(),
+                nanos
+            ));
+            fs::create_dir_all(dir.join("state").join("remote")).unwrap();
+            fs::copy(server_dir.join("scrcpy-server"), dir.join("scrcpy-server")).unwrap();
+            let source = dir.join("fake_adb.rs");
+            fs::write(&source, FAKE_ADB_SOURCE).unwrap();
+            let exe = dir.join(if cfg!(windows) { "adb.exe" } else { "adb" });
+            let rustc = std::env::var_os("RUSTC")
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "rustc".into());
+            let output = Command::new(rustc)
+                .args(["--edition=2021", "--crate-name", "fake_adb", "-o"])
+                .arg(&exe)
+                .arg(&source)
+                .current_dir(&dir)
+                .output()
+                .expect("run rustc for fake adb");
+            if !output.status.success() {
+                let _ = fs::remove_dir_all(&dir);
+                panic!(
+                    "fake adb rustc failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            let _ = fs::remove_file(&source);
+            Some(Self { dir })
+        }
+        fn state(&self, name: &str) -> PathBuf {
+            self.dir.join("state").join(name)
+        }
+        fn configure(&self, forward_port: u16, extra: &[(&str, &str)]) {
+            let mut text = format!(
+                "serial=FAKE123\nmodel=Fake_Phone\ntransport=42\nforward_port={forward_port}\n"
+            );
+            for (key, value) in extra {
+                text.push_str(&format!("{key}={value}\n"));
+            }
+            fs::write(self.dir.join("fake-adb.conf"), text).unwrap();
+        }
+        fn seed_forwards(&self, lines: &[&str]) {
+            let mut body = lines.join("\n");
+            if !body.is_empty() {
+                body.push('\n');
+            }
+            fs::write(self.state("forwards.txt"), body).unwrap();
+        }
+        fn forwards(&self) -> Vec<String> {
+            let mut lines: Vec<String> = fs::read_to_string(self.state("forwards.txt"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect();
+            lines.sort();
+            lines
+        }
+        fn remote_files(&self) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(self.state("remote"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+        fn invocations(&self) -> Vec<String> {
+            fs::read_to_string(self.state("invocations.log"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+    impl Drop for FakeEnv {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+    fn cancel_when_seen(flag: Arc<AtomicBool>, path: PathBuf) -> mpsc::Receiver<bool> {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let start = Instant::now();
+            while !path.exists() && start.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let seen = path.exists();
+            flag.store(true, Ordering::Release);
+            let _ = tx.send(seen);
+        });
+        rx
+    }
+    fn wait_for_path(path: &Path, timeout: Duration) -> bool {
+        let start = Instant::now();
+        while !path.exists() && start.elapsed() < timeout {
+            thread::sleep(Duration::from_millis(5));
+        }
+        path.exists()
+    }
+    fn has_invocation_containing(log: &[String], needle: &str) -> bool {
+        log.iter().any(|line| line.contains(needle))
+    }
     #[test]
-    fn owned_forward_list_matches_only_unique_socket() {
+    fn owned_forward_list_matches_only_unique_socket_and_serial() {
         let list = "\
 other tcp:1111 localabstract:scrcpy_other
 phone tcp:23456 localabstract:scrcpy_ab12
 phone tcp:34567 localabstract:scrcpy_ab12
 phone tcp:2222 tcp:9999
+other tcp:45678 localabstract:scrcpy_ab12
 ";
         assert_eq!(
-            owned_forwards(list, "scrcpy_ab12"),
+            owned_forwards(list, "phone", "scrcpy_ab12"),
             vec!["tcp:23456", "tcp:34567"]
         );
-        assert!(owned_forwards(list, "scrcpy_missing").is_empty());
+        assert!(owned_forwards(list, "phone", "scrcpy_missing").is_empty());
+        assert!(owned_forwards(list, "missing", "scrcpy_ab12").is_empty());
     }
     #[test]
     fn cleanup_plan_targets_only_own_forward_and_remote_file() {
         let tunnel = Tunnel {
             dir: isolated_dir(),
             id: 42,
+            serial: "phone".into(),
             remote: "/data/local/tmp/tw-own.jar".into(),
             socket: "scrcpy_own".into(),
             port: Some(34567),
@@ -442,6 +588,7 @@ phone tcp:2222 tcp:9999
         let partial = Tunnel {
             dir: isolated_dir(),
             id: 42,
+            serial: "phone".into(),
             remote: "/data/local/tmp/tw-own.jar".into(),
             socket: "scrcpy_own".into(),
             port: None,
@@ -454,6 +601,7 @@ phone tcp:2222 tcp:9999
         let no_push = Tunnel {
             dir: isolated_dir(),
             id: 7,
+            serial: "other".into(),
             remote: "/data/local/tmp/tw-other.jar".into(),
             socket: "scrcpy_other".into(),
             port: Some(23456),
@@ -485,6 +633,7 @@ phone tcp:2222 tcp:9999
         let tunnel = Tunnel {
             dir: isolated_dir(),
             id: 9,
+            serial: "phone".into(),
             remote: "/data/local/tmp/tw-own.jar".into(),
             socket: "scrcpy_own".into(),
             port: None,
@@ -521,6 +670,287 @@ phone tcp:2222 tcp:9999
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         assert!(elapsed < Duration::from_millis(100));
         eprintln!("tunnel_early_cancel_us={}", elapsed.as_micros());
+    }
+    #[test]
+    fn fake_adb_push_cancel_after_side_effect_cleans_remote_and_spares_forwards() {
+        let Some(env) = FakeEnv::new("push-cancel") else {
+            eprintln!("skipped: staged scrcpy-server unavailable");
+            return;
+        };
+        env.configure(45678, &[("push_delay_ms", "5000")]);
+        env.seed_forwards(&[
+            "OTHER_DEV tcp:41001 localabstract:scrcpy_unrelated",
+            "FAKE123 tcp:41002 tcp:9999",
+        ]);
+        let flag = Arc::new(AtomicBool::new(false));
+        let seen = cancel_when_seen(flag.clone(), env.state("push-created"));
+        let start = Instant::now();
+        let result = Tunnel::open(&env.dir, &fake_device(), || flag.load(Ordering::Acquire));
+        let elapsed = start.elapsed();
+        assert!(
+            seen.recv_timeout(Duration::from_secs(1)).unwrap(),
+            "fake push side effect never appeared"
+        );
+        let Err(err) = result else {
+            panic!("canceled push must fail");
+        };
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted, "{err}");
+        assert!(
+            elapsed < Duration::from_millis(2000),
+            "cancel waited for late push: {elapsed:?}"
+        );
+        assert!(env.state("push-created").exists());
+        assert!(!env.state("push-returned").exists());
+        assert!(!env.state("forward-created").exists());
+        assert!(env.remote_files().is_empty(), "{:?}", env.remote_files());
+        assert_eq!(
+            env.forwards(),
+            vec![
+                "FAKE123 tcp:41002 tcp:9999".to_string(),
+                "OTHER_DEV tcp:41001 localabstract:scrcpy_unrelated".to_string(),
+            ]
+        );
+        let log = env.invocations();
+        assert!(
+            has_invocation_containing(&log, "-t 42 shell rm -f /data/local/tmp/tw-"),
+            "{log:?}"
+        );
+        assert!(!has_invocation_containing(&log, "forward"), "{log:?}");
+        assert!(!has_invocation_containing(&log, "kill-server"), "{log:?}");
+        eprintln!("fake_adb_push_cancel_us={}", elapsed.as_micros());
+    }
+    #[test]
+    fn fake_adb_forward_late_result_after_cancel_removes_own_port_and_remote_file() {
+        let Some(env) = FakeEnv::new("forward-late") else {
+            eprintln!("skipped: staged scrcpy-server unavailable");
+            return;
+        };
+        env.configure(45678, &[("forward_delay_ms", "800")]);
+        env.seed_forwards(&[
+            "FAKE123 tcp:41002 tcp:9999",
+            "OTHER_DEV tcp:41001 localabstract:scrcpy_other",
+        ]);
+        let flag = Arc::new(AtomicBool::new(false));
+        let seen = cancel_when_seen(flag.clone(), env.state("forward-created"));
+        let start = Instant::now();
+        let result = Tunnel::open(&env.dir, &fake_device(), || flag.load(Ordering::Acquire));
+        let elapsed = start.elapsed();
+        assert!(
+            seen.recv_timeout(Duration::from_secs(1)).unwrap(),
+            "fake forward side effect never appeared"
+        );
+        let Err(err) = result else {
+            panic!("canceled late forward must fail");
+        };
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted, "{err}");
+        assert!(
+            env.state("forward-returned").exists(),
+            "forward response should arrive after cancel"
+        );
+        assert!(!env.state("server-started").exists());
+        assert!(env.remote_files().is_empty(), "{:?}", env.remote_files());
+        assert_eq!(
+            env.forwards(),
+            vec![
+                "FAKE123 tcp:41002 tcp:9999".to_string(),
+                "OTHER_DEV tcp:41001 localabstract:scrcpy_other".to_string(),
+            ]
+        );
+        let log = env.invocations();
+        assert!(
+            has_invocation_containing(&log, "-t 42 forward --remove tcp:45678"),
+            "{log:?}"
+        );
+        assert!(
+            has_invocation_containing(&log, "-t 42 shell rm -f /data/local/tmp/tw-"),
+            "{log:?}"
+        );
+        assert!(!has_invocation_containing(&log, "tcp:41001"), "{log:?}");
+        assert!(!has_invocation_containing(&log, "tcp:41002"), "{log:?}");
+        assert!(!has_invocation_containing(&log, "kill-server"), "{log:?}");
+        eprintln!("fake_adb_forward_late_us={}", elapsed.as_micros());
+    }
+    #[test]
+    fn fake_adb_forward_timeout_reclaims_unknown_port_and_spares_other_device_forward() {
+        let Some(env) = FakeEnv::new("forward-timeout") else {
+            eprintln!("skipped: staged scrcpy-server unavailable");
+            return;
+        };
+        env.configure(
+            45678,
+            &[
+                ("forward_delay_ms", "5000"),
+                ("inject_other_same_socket", "1"),
+            ],
+        );
+        env.seed_forwards(&[
+            "FAKE123 tcp:41002 tcp:9999",
+            "OTHER_DEV tcp:41001 localabstract:scrcpy_other",
+        ]);
+        let start = Instant::now();
+        let result = Tunnel::open(&env.dir, &fake_device(), || false);
+        let elapsed = start.elapsed();
+        let Err(err) = result else {
+            panic!("forward timeout must fail open");
+        };
+        assert!(err.to_string().contains("超时"), "unexpected error: {err}");
+        assert!(
+            elapsed >= Duration::from_millis(1900) && elapsed < Duration::from_secs(6),
+            "unexpected timeout elapsed {elapsed:?}"
+        );
+        assert!(env.state("forward-created").exists());
+        assert!(!env.state("forward-returned").exists());
+        assert!(env.remote_files().is_empty(), "{:?}", env.remote_files());
+        let forwards = env.forwards();
+        assert!(
+            !forwards
+                .iter()
+                .any(|line| line.starts_with("FAKE123 tcp:45678 ")),
+            "own forward residue: {forwards:?}"
+        );
+        assert!(forwards.contains(&"FAKE123 tcp:41002 tcp:9999".to_string()));
+        assert!(forwards.contains(&"OTHER_DEV tcp:41001 localabstract:scrcpy_other".to_string()));
+        assert!(
+            forwards
+                .iter()
+                .any(|line| line.starts_with("OTHER_DEV tcp:49999 localabstract:scrcpy_")),
+            "other device forward must remain: {forwards:?}"
+        );
+        let log = env.invocations();
+        assert!(
+            has_invocation_containing(&log, "-t 42 forward --list"),
+            "{log:?}"
+        );
+        assert!(
+            has_invocation_containing(&log, "-t 42 forward --remove tcp:45678"),
+            "{log:?}"
+        );
+        assert!(
+            !has_invocation_containing(&log, "tcp:49999"),
+            "cleanup targeted another device's forward: {log:?}"
+        );
+        assert!(!has_invocation_containing(&log, "tcp:41001"), "{log:?}");
+        assert!(!has_invocation_containing(&log, "tcp:41002"), "{log:?}");
+        assert!(!has_invocation_containing(&log, "kill-server"), "{log:?}");
+        eprintln!("fake_adb_forward_timeout_ms={}", elapsed.as_millis());
+    }
+    #[test]
+    fn fake_adb_cancel_during_handshake_kills_server_and_cleans_tunnel() {
+        let Some(env) = FakeEnv::new("handshake-cancel") else {
+            eprintln!("skipped: staged scrcpy-server unavailable");
+            return;
+        };
+        let port = free_port();
+        env.configure(port, &[("server_loop_ms", "5000")]);
+        env.seed_forwards(&[
+            "FAKE123 tcp:41002 tcp:9999",
+            "OTHER_DEV tcp:41001 localabstract:scrcpy_other",
+        ]);
+        let flag = Arc::new(AtomicBool::new(false));
+        let seen = cancel_when_seen(flag.clone(), env.state("server-started"));
+        let result = Tunnel::open(&env.dir, &fake_device(), || flag.load(Ordering::Acquire));
+        assert!(
+            seen.recv_timeout(Duration::from_secs(1)).unwrap(),
+            "fake server never started"
+        );
+        let Err(err) = result else {
+            panic!("handshake cancel must fail open");
+        };
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted, "{err}");
+        let beat1 = fs::read_to_string(env.state("server-heartbeat")).unwrap_or_default();
+        thread::sleep(Duration::from_millis(300));
+        let beat2 = fs::read_to_string(env.state("server-heartbeat")).unwrap_or_default();
+        assert_eq!(beat1, beat2, "server child kept running after drop");
+        assert!(!env.state("server-exited").exists());
+        assert!(env.remote_files().is_empty(), "{:?}", env.remote_files());
+        assert_eq!(
+            env.forwards(),
+            vec![
+                "FAKE123 tcp:41002 tcp:9999".to_string(),
+                "OTHER_DEV tcp:41001 localabstract:scrcpy_other".to_string(),
+            ]
+        );
+        let log = env.invocations();
+        assert!(
+            has_invocation_containing(&log, &format!("-t 42 forward --remove tcp:{port}")),
+            "{log:?}"
+        );
+        assert!(
+            has_invocation_containing(&log, "-t 42 shell rm -f /data/local/tmp/tw-"),
+            "{log:?}"
+        );
+        assert!(!has_invocation_containing(&log, "kill-server"), "{log:?}");
+    }
+    #[test]
+    fn fake_adb_normal_open_drop_cleans_own_resources() {
+        let Some(env) = FakeEnv::new("normal-open") else {
+            eprintln!("skipped: staged scrcpy-server unavailable");
+            return;
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        env.configure(port, &[("server_loop_ms", "5000")]);
+        env.seed_forwards(&[
+            "FAKE123 tcp:41002 tcp:9999",
+            "OTHER_DEV tcp:41001 localabstract:scrcpy_other",
+        ]);
+        let server_accept = thread::spawn(move || {
+            let (mut video, _) = listener.accept().unwrap();
+            video.write_all(&[0]).unwrap();
+            video.flush().unwrap();
+            let (control, _) = listener.accept().unwrap();
+            (video, control)
+        });
+        let result = Tunnel::open(&env.dir, &fake_device(), || false);
+        let (tunnel, video, control) = match result {
+            Ok(value) => value,
+            Err(err) => panic!("fake adb normal open failed: {err}"),
+        };
+        let _server_streams = server_accept.join().unwrap();
+        assert!(
+            wait_for_path(&env.state("server-started"), Duration::from_secs(2)),
+            "fake server never started"
+        );
+        assert!(
+            wait_for_path(&env.state("server-heartbeat"), Duration::from_secs(2)),
+            "fake server heartbeat missing"
+        );
+        assert_eq!(env.remote_files().len(), 1);
+        assert!(
+            env.forwards()
+                .iter()
+                .any(|line| line.starts_with(&format!("FAKE123 tcp:{port} localabstract:scrcpy_"))),
+            "{:?}",
+            env.forwards()
+        );
+        let beat1 = fs::read_to_string(env.state("server-heartbeat")).unwrap_or_default();
+        drop(video);
+        drop(control);
+        drop(tunnel);
+        let beat2 = fs::read_to_string(env.state("server-heartbeat")).unwrap_or_default();
+        thread::sleep(Duration::from_millis(300));
+        let beat3 = fs::read_to_string(env.state("server-heartbeat")).unwrap_or_default();
+        assert_eq!(beat1, beat2);
+        assert_eq!(beat2, beat3, "server child kept running after normal drop");
+        assert!(!env.state("server-exited").exists());
+        assert!(env.remote_files().is_empty(), "{:?}", env.remote_files());
+        assert_eq!(
+            env.forwards(),
+            vec![
+                "FAKE123 tcp:41002 tcp:9999".to_string(),
+                "OTHER_DEV tcp:41001 localabstract:scrcpy_other".to_string(),
+            ]
+        );
+        let log = env.invocations();
+        assert!(
+            has_invocation_containing(&log, &format!("-t 42 forward --remove tcp:{port}")),
+            "{log:?}"
+        );
+        assert!(
+            has_invocation_containing(&log, "-t 42 shell rm -f /data/local/tmp/tw-"),
+            "{log:?}"
+        );
+        assert!(!has_invocation_containing(&log, "kill-server"), "{log:?}");
     }
     #[test]
     fn enumeration() {
