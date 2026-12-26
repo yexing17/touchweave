@@ -10,6 +10,7 @@ mod video;
 #[cfg(test)]
 mod input_tests;
 
+use adb::VideoBitrate;
 use alt::{install_alt_hook, AltCapture, AltEdge};
 use eframe::egui::{
     self, vec2, Align2, Button, Color32, FontId, Key, Rect, RichText, Sense, Stroke,
@@ -177,6 +178,8 @@ fn main() -> eframe::Result {
                 fullscreen: false,
                 frame_shown: Default::default(),
                 previous_focus: false,
+                usb_bitrate: VideoBitrate::DEFAULT,
+                wifi_bitrate: VideoBitrate::DEFAULT,
             }))
         }),
     );
@@ -255,6 +258,72 @@ fn card() -> egui::Frame {
         .corner_radius(12.)
         .stroke(Stroke::new(1_f32, Color32::from_rgb(217, 227, 239)))
 }
+fn bitrate_for(usb: bool, usb_bitrate: VideoBitrate, wifi_bitrate: VideoBitrate) -> VideoBitrate {
+    if usb {
+        usb_bitrate
+    } else {
+        wifi_bitrate
+    }
+}
+fn bitrate_label(option: VideoBitrate) -> String {
+    if option == VideoBitrate::DEFAULT {
+        format!("{} Mbps（默认）", option.mbps())
+    } else {
+        option.label().to_owned()
+    }
+}
+fn bitrate_row(ui: &mut egui::Ui, transport: &str, selected: &mut VideoBitrate) {
+    ui.horizontal_wrapped(|ui| {
+        ui.add_sized(
+            [44., 18.],
+            egui::Label::new(RichText::new(transport).strong()),
+        );
+        for option in VideoBitrate::ALL {
+            let label = bitrate_label(option);
+            let button = if *selected == option {
+                Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(BLUE)
+            } else {
+                Button::new(label)
+            };
+            if ui.add(button).clicked() {
+                *selected = option;
+            }
+        }
+    });
+}
+fn quality_panel(
+    ui: &mut egui::Ui,
+    usb_bitrate: &mut VideoBitrate,
+    wifi_bitrate: &mut VideoBitrate,
+) {
+    card().inner_margin(12).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.strong("视频码率");
+            ui.label(RichText::new("H.264 · 60 fps").color(MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let is_default = *usb_bitrate == VideoBitrate::DEFAULT
+                    && *wifi_bitrate == VideoBitrate::DEFAULT;
+                if ui
+                    .add_enabled(!is_default, Button::new("恢复默认 8 Mbps"))
+                    .clicked()
+                {
+                    *usb_bitrate = VideoBitrate::DEFAULT;
+                    *wifi_bitrate = VideoBitrate::DEFAULT;
+                }
+            });
+        });
+        ui.label(
+            RichText::new(
+                "提高码率可能改善动态画质，占用带宽也更高。更改后需重选设备生效，当前会话保持启动时的码率；卡顿可改回 8 Mbps。",
+            )
+            .size(13.)
+            .color(MUTED),
+        );
+        bitrate_row(ui, "USB", usb_bitrate);
+        bitrate_row(ui, "无线", wifi_bitrate);
+    });
+}
 
 type Scan = mpsc::Receiver<std::io::Result<Vec<adb::Device>>>;
 struct Desktop {
@@ -285,6 +354,8 @@ struct Desktop {
     fullscreen: bool,
     frame_shown: Arc<std::sync::atomic::AtomicBool>,
     previous_focus: bool,
+    usb_bitrate: VideoBitrate,
+    wifi_bitrate: VideoBitrate,
 }
 impl Desktop {
     fn discover(&mut self, ctx: &egui::Context) {
@@ -343,7 +414,10 @@ impl Desktop {
         self.frozen = false;
         self.show_keys = true;
         self.scan = None;
-        self.session = Some(Session::start(ctx.clone(), self.dir.clone(), d));
+        let bitrate = d.as_ref().map_or(VideoBitrate::DEFAULT, |d| {
+            bitrate_for(d.usb, self.usb_bitrate, self.wifi_bitrate)
+        });
+        self.session = Some(Session::start(ctx.clone(), self.dir.clone(), d, bitrate));
         self.draining.retain(|watch| !watch.finished());
         ctx.request_repaint();
     }
@@ -394,6 +468,10 @@ impl Desktop {
         egui::ScrollArea::vertical()
             .max_height(ui.available_height() - 150.)
             .show(ui, |ui| {
+                if !self.offline {
+                    quality_panel(ui, &mut self.usb_bitrate, &mut self.wifi_bitrate);
+                    ui.add_space(2.);
+                }
                 if self.devices.is_empty() {
                     card().show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -414,6 +492,7 @@ impl Desktop {
                     });
                 }
                 for d in &self.devices {
+                    let selected_bitrate = bitrate_for(d.usb, self.usb_bitrate, self.wifi_bitrate);
                     ui.push_id(d.transport, |ui| {
                         card().show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -421,9 +500,10 @@ impl Desktop {
                                     ui.label(RichText::new(&d.name).size(19.).strong());
                                     ui.label(
                                         RichText::new(format!(
-                                            "{}    ·    #{}",
+                                            "{}    ·    #{}    ·    H.264 · 60 fps · {}",
                                             if d.usb { "USB" } else { "无线 / ADB" },
-                                            d.transport
+                                            d.transport,
+                                            selected_bitrate.label()
                                         ))
                                         .color(MUTED),
                                     );
@@ -844,6 +924,20 @@ impl eframe::App for Desktop {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
+}
+
+#[test]
+fn video_bitrate_defaults_and_follows_device_transport() {
+    use VideoBitrate::*;
+    assert_eq!(VideoBitrate::DEFAULT, Mbps8);
+    assert_eq!(
+        VideoBitrate::ALL.map(VideoBitrate::bps),
+        [8_000_000, 16_000_000, 24_000_000, 32_000_000]
+    );
+    assert_eq!(bitrate_for(true, Mbps24, Mbps16), Mbps24);
+    assert_eq!(bitrate_for(false, Mbps24, Mbps16), Mbps16);
+    assert_eq!(bitrate_label(Mbps8), "8 Mbps（默认）");
+    assert_eq!(bitrate_label(Mbps32), "32 Mbps");
 }
 
 #[test]
