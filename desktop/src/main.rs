@@ -178,8 +178,9 @@ fn main() -> eframe::Result {
                 fullscreen: false,
                 frame_shown: Default::default(),
                 previous_focus: false,
-                usb_bitrate: VideoBitrate::DEFAULT,
-                wifi_bitrate: VideoBitrate::DEFAULT,
+                usb_bitrate: VideoBitrate::DEFAULT_USB,
+                wifi_bitrate: VideoBitrate::DEFAULT_WIFI,
+                quality_open: false,
             }))
         }),
     );
@@ -258,6 +259,10 @@ fn card() -> egui::Frame {
         .corner_radius(12.)
         .stroke(Stroke::new(1_f32, Color32::from_rgb(217, 227, 239)))
 }
+const HOME_SCROLL_RESERVE: f32 = 90.;
+fn home_scroll_height(available: f32) -> f32 {
+    (available - HOME_SCROLL_RESERVE).max(0.)
+}
 fn bitrate_for(usb: bool, usb_bitrate: VideoBitrate, wifi_bitrate: VideoBitrate) -> VideoBitrate {
     if usb {
         usb_bitrate
@@ -265,21 +270,23 @@ fn bitrate_for(usb: bool, usb_bitrate: VideoBitrate, wifi_bitrate: VideoBitrate)
         wifi_bitrate
     }
 }
-fn bitrate_label(option: VideoBitrate) -> String {
-    if option == VideoBitrate::DEFAULT {
-        format!("{} Mbps（默认）", option.mbps())
-    } else {
-        option.label().to_owned()
-    }
+fn bitrate_button_label(usb: bool, option: VideoBitrate) -> String {
+    let transport = if usb { "USB" } else { "无线" };
+    let suffix = match (usb, option) {
+        (true, VideoBitrate::Mbps24) => "（推荐）",
+        (false, VideoBitrate::Mbps8) => "（默认）",
+        _ => "",
+    };
+    format!("{transport} {}{suffix}", option.label())
 }
-fn bitrate_row(ui: &mut egui::Ui, transport: &str, selected: &mut VideoBitrate) {
+fn reset_bitrates(usb_bitrate: &mut VideoBitrate, wifi_bitrate: &mut VideoBitrate) {
+    *usb_bitrate = VideoBitrate::DEFAULT_USB;
+    *wifi_bitrate = VideoBitrate::DEFAULT_WIFI;
+}
+fn bitrate_row(ui: &mut egui::Ui, usb: bool, selected: &mut VideoBitrate) {
     ui.horizontal_wrapped(|ui| {
-        ui.add_sized(
-            [44., 18.],
-            egui::Label::new(RichText::new(transport).strong()),
-        );
         for option in VideoBitrate::ALL {
-            let label = bitrate_label(option);
+            let label = bitrate_button_label(usb, option);
             let button = if *selected == option {
                 Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(BLUE)
             } else {
@@ -293,35 +300,70 @@ fn bitrate_row(ui: &mut egui::Ui, transport: &str, selected: &mut VideoBitrate) 
 }
 fn quality_panel(
     ui: &mut egui::Ui,
+    open: &mut bool,
     usb_bitrate: &mut VideoBitrate,
     wifi_bitrate: &mut VideoBitrate,
 ) {
-    card().inner_margin(12).show(ui, |ui| {
+    card().inner_margin(8).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.strong("视频码率");
-            ui.label(RichText::new("H.264 · 60 fps").color(MUTED));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let is_default = *usb_bitrate == VideoBitrate::DEFAULT
-                    && *wifi_bitrate == VideoBitrate::DEFAULT;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.;
+            let toggle = if *open {
+                "▾ 视频码率"
+            } else {
+                "▸ 视频码率"
+            };
+            if ui
+                .add(Button::new(RichText::new(toggle).strong()))
+                .on_hover_text("展开或收起码率选项；8 Mbps 随时可选")
+                .clicked()
+            {
+                *open = !*open;
+            }
+            ui.label(RichText::new("H.264 · 最高 60 FPS").size(13.).color(MUTED));
+            ui.label(
+                RichText::new("USB 推荐 24 Mbps · 无线默认 8 Mbps")
+                    .size(13.)
+                    .color(BLUE)
+                    .strong(),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "当前 USB {} / 无线 {} Mbps",
+                    usb_bitrate.mbps(),
+                    wifi_bitrate.mbps()
+                ))
+                .size(13.)
+                .color(MUTED),
+            );
+        });
+        if *open {
+            ui.label(
+                RichText::new(
+                    "8 Mbps 随时可选，卡顿可改回；更改后需重选设备生效，当前会话保持启动时的码率。",
+                )
+                .size(13.)
+                .color(MUTED),
+            );
+            bitrate_row(ui, true, usb_bitrate);
+            bitrate_row(ui, false, wifi_bitrate);
+            ui.horizontal(|ui| {
+                let is_default = *usb_bitrate == VideoBitrate::DEFAULT_USB
+                    && *wifi_bitrate == VideoBitrate::DEFAULT_WIFI;
                 if ui
-                    .add_enabled(!is_default, Button::new("恢复默认 8 Mbps"))
+                    .add_enabled(!is_default, Button::new("恢复默认"))
+                    .on_hover_text("USB 24 Mbps，无线 8 Mbps")
                     .clicked()
                 {
-                    *usb_bitrate = VideoBitrate::DEFAULT;
-                    *wifi_bitrate = VideoBitrate::DEFAULT;
+                    reset_bitrates(usb_bitrate, wifi_bitrate);
                 }
+                ui.label(
+                    RichText::new("默认：USB 24 Mbps · 无线 8 Mbps")
+                        .size(13.)
+                        .color(MUTED),
+                );
             });
-        });
-        ui.label(
-            RichText::new(
-                "提高码率可能改善动态画质，占用带宽也更高。更改后需重选设备生效，当前会话保持启动时的码率；卡顿可改回 8 Mbps。",
-            )
-            .size(13.)
-            .color(MUTED),
-        );
-        bitrate_row(ui, "USB", usb_bitrate);
-        bitrate_row(ui, "无线", wifi_bitrate);
+        }
     });
 }
 
@@ -356,6 +398,7 @@ struct Desktop {
     previous_focus: bool,
     usb_bitrate: VideoBitrate,
     wifi_bitrate: VideoBitrate,
+    quality_open: bool,
 }
 impl Desktop {
     fn discover(&mut self, ctx: &egui::Context) {
@@ -414,7 +457,7 @@ impl Desktop {
         self.frozen = false;
         self.show_keys = true;
         self.scan = None;
-        let bitrate = d.as_ref().map_or(VideoBitrate::DEFAULT, |d| {
+        let bitrate = d.as_ref().map_or(VideoBitrate::Mbps8, |d| {
             bitrate_for(d.usb, self.usb_bitrate, self.wifi_bitrate)
         });
         self.session = Some(Session::start(ctx.clone(), self.dir.clone(), d, bitrate));
@@ -466,10 +509,15 @@ impl Desktop {
         ui.add_space(8.);
         let mut chosen = None;
         egui::ScrollArea::vertical()
-            .max_height(ui.available_height() - 150.)
+            .max_height(home_scroll_height(ui.available_height()))
             .show(ui, |ui| {
                 if !self.offline {
-                    quality_panel(ui, &mut self.usb_bitrate, &mut self.wifi_bitrate);
+                    quality_panel(
+                        ui,
+                        &mut self.quality_open,
+                        &mut self.usb_bitrate,
+                        &mut self.wifi_bitrate,
+                    );
                     ui.add_space(2.);
                 }
                 if self.devices.is_empty() {
@@ -500,7 +548,7 @@ impl Desktop {
                                     ui.label(RichText::new(&d.name).size(19.).strong());
                                     ui.label(
                                         RichText::new(format!(
-                                            "{}    ·    #{}    ·    H.264 · 60 fps · {}",
+                                            "{}    ·    #{}    ·    H.264 · 最高 60 FPS · {}",
                                             if d.usb { "USB" } else { "无线 / ADB" },
                                             d.transport,
                                             selected_bitrate.label()
@@ -929,15 +977,136 @@ impl eframe::App for Desktop {
 #[test]
 fn video_bitrate_defaults_and_follows_device_transport() {
     use VideoBitrate::*;
-    assert_eq!(VideoBitrate::DEFAULT, Mbps8);
+    assert_eq!(VideoBitrate::DEFAULT_USB, Mbps24);
+    assert_eq!(VideoBitrate::DEFAULT_WIFI, Mbps8);
     assert_eq!(
         VideoBitrate::ALL.map(VideoBitrate::bps),
         [8_000_000, 16_000_000, 24_000_000, 32_000_000]
     );
+    assert_eq!(bitrate_for(true, Mbps8, Mbps16), Mbps8);
     assert_eq!(bitrate_for(true, Mbps24, Mbps16), Mbps24);
     assert_eq!(bitrate_for(false, Mbps24, Mbps16), Mbps16);
-    assert_eq!(bitrate_label(Mbps8), "8 Mbps（默认）");
-    assert_eq!(bitrate_label(Mbps32), "32 Mbps");
+    assert_eq!(bitrate_button_label(true, Mbps8), "USB 8 Mbps");
+    assert_eq!(bitrate_button_label(true, Mbps24), "USB 24 Mbps（推荐）");
+    assert_eq!(bitrate_button_label(false, Mbps8), "无线 8 Mbps（默认）");
+    assert_eq!(bitrate_button_label(false, Mbps32), "无线 32 Mbps");
+    let (mut usb, mut wifi) = (Mbps8, Mbps32);
+    reset_bitrates(&mut usb, &mut wifi);
+    assert_eq!(
+        (usb, wifi),
+        (VideoBitrate::DEFAULT_USB, VideoBitrate::DEFAULT_WIFI)
+    );
+}
+
+#[test]
+fn quality_panel_stays_compact_and_device_selection_remains_visible() {
+    fn probe(width: f32, height: f32, open: bool) -> (bool, bool, f32, f32) {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut usb = VideoBitrate::DEFAULT_USB;
+        let mut wifi = VideoBitrate::DEFAULT_WIFI;
+        let mut open = open;
+        let mut device_visible = false;
+        let mut demo_visible = false;
+        let mut panel_height = 0.;
+        let mut overflow = 0.;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0., 0.), vec2(width, height))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(BG).inner_margin(20))
+                .show(ctx, |ui| {
+                    ui.add_space(24.);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("TouchWeave").size(25.).strong());
+                        ui.label(RichText::new("M0  /  桌面技术预览").color(MUTED));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let mut offline = false;
+                            ui.checkbox(&mut offline, "仅离线");
+                        });
+                    });
+                    ui.add_space(32.);
+                    ui.heading("选择设备");
+                    ui.label(
+                        RichText::new("选中后显示实时画面。确认键位并接管前，手机不会收到触摸。")
+                            .color(MUTED),
+                    );
+                    ui.add_space(8.);
+                    egui::ScrollArea::vertical()
+                        .max_height(home_scroll_height(ui.available_height()))
+                        .show(ui, |ui| {
+                            let clip = ui.clip_rect();
+                            let top = ui.cursor().top();
+                            quality_panel(ui, &mut open, &mut usb, &mut wifi);
+                            panel_height = ui.cursor().top() - top;
+                            ui.add_space(2.);
+                            card().show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(RichText::new("Fake Phone").size(19.).strong());
+                                        ui.label(
+                                            RichText::new(
+                                                "USB · #42 · H.264 · 最高 60 FPS · 24 Mbps",
+                                            )
+                                            .color(MUTED),
+                                        );
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let rect = ui.add(primary("选择并投屏")).rect;
+                                            device_visible = clip.contains_rect(rect);
+                                        },
+                                    );
+                                });
+                            });
+                        });
+                    ui.add_space(10.);
+                    card().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.strong("离线试键");
+                                ui.label(
+                                    RichText::new("合成 H.264 视频  ·  双指横滑  ·  中文输入")
+                                        .color(MUTED),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let rect = ui.add(primary("打开演示")).rect;
+                                    demo_visible =
+                                        rect.top() >= 20. && rect.bottom() <= height - 20.05;
+                                },
+                            );
+                        });
+                    });
+                    overflow = ui.min_rect().right() - ui.max_rect().right();
+                });
+        });
+        (device_visible, demo_visible, panel_height, overflow)
+    }
+    for (w, h) in [(720., 470.), (1110., 680.)] {
+        let (device_visible, demo_visible, panel_height, overflow) = probe(w, h, false);
+        assert!(
+            device_visible,
+            "{w}x{h}: collapsed quality panel hid device button (panel {panel_height}px)"
+        );
+        assert!(demo_visible, "{w}x{h}: offline demo card hidden");
+        assert!(overflow <= 0.5, "{w}x{h}: horizontal overflow {overflow}");
+        assert!(
+            panel_height <= 70.,
+            "{w}x{h}: panel height {panel_height}px"
+        );
+    }
+    let (_, _, expanded_height, overflow) = probe(720., 470., true);
+    assert!(
+        expanded_height > 80.,
+        "expanded options did not render: {expanded_height}px"
+    );
+    assert!(overflow <= 0.5, "expanded panel overflow {overflow}");
 }
 
 #[test]
