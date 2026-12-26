@@ -30,6 +30,7 @@ impl AltCapture {
             hooked: cfg!(windows),
         }
     }
+    #[cfg(any(windows, test))]
     pub(crate) fn record_alt(&self, down: bool) {
         if self.armed.load(Ordering::Acquire) {
             let mut buf = self.buffer.lock().unwrap();
@@ -37,6 +38,7 @@ impl AltCapture {
             buf.pending.push(AltEdge { after_keys, down });
         }
     }
+    #[cfg(any(windows, test))]
     pub(crate) fn record_key(&self) {
         if self.armed.load(Ordering::Acquire) {
             self.buffer.lock().unwrap().keys_seen += 1;
