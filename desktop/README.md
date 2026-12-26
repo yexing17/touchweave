@@ -63,6 +63,18 @@ python -I desktop/perf_report.py desktop/tests/fixtures/synthetic-example.json -
 
 退出码：0 为报告生成成功；2 为输入无法读取或 schema/字段无效；`--strict` 在 `acceptance_eligible=false` 或 `acceptance_status != pass` 时返回 1。用离线探针回放时 `--strict` 返回 1，因为离线数据不具备验收资格。
 
+### Windows 交互桌面热启动采样（`desktop/startup_probe.py`）
+
+用于 T39/T42 的 `start_interactive` 暖启动单组补测，不替代 `verify.py` 离线探针，也不读取或操作手机。工具直接启动外层单文件 EXE（不是 `--probe`），从启动进程前计时，到 UI Automation 首页主控件（默认「打开演示」按钮启用、可见且支持调用，「仅离线」复选框启用可见，不实际点击）就绪，并在 300 ms 内通过窗口消息与 UIA 回读确认非阻塞响应为止。每次只按本次启动器 PID 和其直接子进程 PID 关闭与清理，不触碰已有实例或窗口，不调用 ADB。预热不计入样本；按有效样本目标（默认 20）最多尝试 25 次，失败样本保留在 `touchweave.perf.v1` 套件中，并以 `transport=none`、`phase=warm`、`condition=uia_home_controls_ready` 登记，不冒充 USB/无线分组。包体同时记录压缩 EXE、展开缓存、缓存与总磁盘占用（EXE + 单份展开缓存）。原始 JSON、套件和报告默认写入忽略的 `desktop/target/perf/`；公开材料只引用脱敏摘要。
+
+```text
+python -I desktop/startup_probe.py --exe "C:\absolute\path\TouchWeave-M0-7557c54-Windows-x64.exe" --samples 20 --max-attempts 25 --report --report-out desktop/target/perf/warm-start-report.md
+python -I desktop/startup_probe.py --from-raw desktop/target/perf/warm-start-raw.json --suite-out desktop/target/perf/warm-start-suite.json --report
+python -I desktop/perf_report.py desktop/target/perf/warm-start-suite.json --format markdown
+```
+
+Windows 助手 `desktop/uia_start_probe.cs` 由工具按需用系统 .NET Framework 4.x `csc.exe` 编译，只在交互式桌面会话运行。`--from-raw` 可在不启动 GUI 的情况下重建套件与报告；对象测试在 `desktop/tests/test_startup_probe.py`。原始 JSON 同时记录采样模式（首页路径、无参数、未连接设备）与开销口径；本轮 Windows 10 x64、32 Hz 会话实测见 [M0.3-WARM-START.md](M0.3-WARM-START.md)。
+
 ### 输入 schema · `touchweave.perf.v1`
 
 ```json
