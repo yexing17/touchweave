@@ -1,0 +1,544 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>TouchWeave · 60 Hz 运动测试源（T58/T59 辅助）</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0b0f14;
+    color: #e5e7eb;
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  #stage {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    object-fit: contain;
+    background: #fff;
+    display: block;
+  }
+  #toolbar {
+    position: fixed;
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border: 1px solid rgba(148, 163, 184, .5);
+    border-radius: 8px;
+    background: rgba(15, 23, 42, .9);
+    font-size: 12px;
+  }
+  body.ui-hidden #toolbar { display: none; }
+  #toolbar strong { font-size: 13px; white-space: nowrap; }
+  .chip {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    padding: 3px 6px;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    background: rgba(30, 41, 59, .8);
+    white-space: nowrap;
+  }
+  .chip b { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
+  #disclaimer { margin-left: auto; padding: 0 4px; color: #fbbf24; font-weight: 600; }
+  button {
+    min-height: 32px;
+    padding: 4px 10px;
+    border: 1px solid #64748b;
+    border-radius: 7px;
+    background: #1e293b;
+    color: #f1f5f9;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover { background: #334155; }
+  #exportDialog {
+    position: fixed;
+    inset: 24px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid #475569;
+    border-radius: 10px;
+    background: #0f172a;
+  }
+  #exportDialog[hidden] { display: none; }
+  .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #exportText {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    padding: 8px;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    background: #020617;
+    color: #e2e8f0;
+    font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
+    white-space: pre;
+    resize: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage" width="2400" height="1080" aria-label="60 Hz 运动测试源：帧号条、静止对照区与横向运动小字纹理"></canvas>
+<div id="toolbar">
+  <strong>TouchWeave 运动测试源</strong>
+  <span class="chip">相位 <b id="phase">-</b></span>
+  <span class="chip">源帧 <b id="frame">000000</b></span>
+  <span class="chip">运行 <b id="run">0</b></span>
+  <span class="chip">样本 <b id="samples">0</b></span>
+  <button id="replay" type="button">重放</button>
+  <button id="export" type="button">导出 JSON</button>
+  <button id="fullscreen" type="button">全屏</button>
+  <button id="toggleUi" type="button">隐藏界面</button>
+  <span id="disclaimer">仅记录源 requestAnimationFrame 时间，不代表桌面实际呈现</span>
+</div>
+<div id="exportDialog" hidden role="dialog" aria-label="导出源 requestAnimationFrame 记录">
+  <div class="dialog-head">
+    <strong>源 requestAnimationFrame JSON（非实际呈现证据）</strong>
+    <button id="closeExport" type="button">关闭</button>
+  </div>
+  <textarea id="exportText" readonly spellcheck="false" aria-label="JSON 文本记录"></textarea>
+</div>
+<script>
+(function () {
+  "use strict";
+
+  var WIDTH = 2400;
+  var HEIGHT = 1080;
+  var SOURCE_HZ = 60;
+  var BAR_BITS = 17;
+  var BAR_MODULO = 1 << BAR_BITS;
+  var TILE_WIDTH = 720;
+
+  // One deterministic 15 s cycle at 60 Hz. Motion stops and resumes without
+  // resetting the texture offset, so recovery phases compare against a held frame.
+  var PHASES = [
+    { id: "static", label: "静止基线", frames: 120, velocity_px_per_s: 0 },
+    { id: "uniform", label: "匀速横移", frames: 180, velocity_px_per_s: 240 },
+    { id: "fast", label: "快速横移", frames: 180, velocity_px_per_s: 960 },
+    { id: "stop", label: "运动停止", frames: 120, velocity_px_per_s: 0 },
+    { id: "resume", label: "恢复横移", frames: 180, velocity_px_per_s: 240 },
+    { id: "settle", label: "静止恢复", frames: 120, velocity_px_per_s: 0 }
+  ];
+
+  var phaseStarts = [];
+  var cycleFrames = 0;
+  var cyclePx = 0;
+  for (var pi = 0; pi < PHASES.length; pi++) {
+    var phase = PHASES[pi];
+    phaseStarts.push({ frame: cycleFrames, px: cyclePx });
+    cycleFrames += phase.frames;
+    cyclePx += (phase.velocity_px_per_s / SOURCE_HZ) * phase.frames;
+  }
+
+  var LAYOUT = {
+    width: WIDTH,
+    height: HEIGHT,
+    frame_bar: {
+      x: 640,
+      y: 60,
+      width: BAR_BITS * 88 + (BAR_BITS - 1) * 12,
+      height: 120,
+      cells: BAR_BITS,
+      cell_width: 88,
+      cell_height: 120,
+      gap: 12,
+      msb_first: true,
+      white_is_one: true
+    },
+    static_reference: { x: 60, y: 290, width: 2280, height: 230 },
+    motion: { x: 60, y: 560, width: 2280, height: 460 }
+  };
+
+  var STATIC_ROWS = [
+    "STATIC REFERENCE / FIXED BASELINE 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz",
+    "The quick brown fox jumps over the lazy dog. 0123456789 |/\\-+*=#@%&$~^<>_[]{};:,.?!",
+    "STATIONARY SMALL TEXT LINE: 1111111111 2222222222 3333333333 4444444444 5555555555",
+    "STATIONARY SMALL TEXT LINE: alpha bravo charlie delta echo foxtrot golf hotel india"
+  ];
+
+  var MOVING_ROWS = [
+    "TOUCHWEAVE 60HZ MOTION 0123456789 abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOP",
+    "The quick brown fox jumps over the lazy dog. 0123456789 !@#$%^&*()_+-=[]{};:'",
+    "|||||||||| ////////// \\\\\\\\\\ .......... :::::::::: ;;;;;;;;;; <<<<<<<<>>",
+    "small text 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz ABC",
+    "fine texture |/\\|/\\|/\\|/\\|/\\|/\\|/\\|/\\|/\\|/\\|/\\|/\\|/\\|/\\|/\\|/\\|/\\|/\\",
+    "TouchWeave motion sharpness line: 1111111111 2222222222 3333333333 444444444",
+    "0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 01234",
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+",
+    "...---===+++***###%%%&&&@@@  ___///\\\\\\  |||~~~^^^  <<<>>>  {{{}}}  [[[]]]",
+    "Frame aligned texture: alpha bravo charlie delta echo foxtrot golf hotel india"
+  ].map(function (line) { return line.slice(0, 64); });
+
+  function isNonNegativeInteger(value) {
+    return typeof value === "number" && isFinite(value) &&
+      Math.floor(value) === value && value >= 0;
+  }
+
+  function frameBits(frame) {
+    if (!isNonNegativeInteger(frame)) throw new RangeError("frame must be a non-negative integer");
+    var n = frame % BAR_MODULO;
+    var bits = [];
+    for (var bit = BAR_BITS - 1; bit >= 0; bit--) bits.push((n >>> bit) & 1);
+    return bits;
+  }
+
+  function describeFrame(frame) {
+    if (!isNonNegativeInteger(frame)) throw new RangeError("frame must be a non-negative integer");
+    var cycleIndex = Math.floor(frame / cycleFrames);
+    var cycleFrame = frame % cycleFrames;
+    var index = 0;
+    while (index < PHASES.length - 1 && cycleFrame >= phaseStarts[index].frame + PHASES[index].frames) {
+      index++;
+    }
+    var info = PHASES[index];
+    var start = phaseStarts[index];
+    var phaseFrame = cycleFrame - start.frame;
+    var pxPerFrame = info.velocity_px_per_s / SOURCE_HZ;
+    var scrollPx = cycleIndex * cyclePx + start.px + phaseFrame * pxPerFrame;
+    return {
+      frame: frame,
+      cycle_index: cycleIndex,
+      cycle_frame: cycleFrame,
+      phase: info.id,
+      phase_label: info.label,
+      phase_index: index,
+      phase_frame: phaseFrame,
+      phase_frames: info.frames,
+      scroll_px: scrollPx,
+      velocity_px_per_s: info.velocity_px_per_s
+    };
+  }
+
+  function roundMs(value) {
+    return Math.round(value * 1000) / 1000;
+  }
+
+  var canvas = document.getElementById("stage");
+  var ctx = canvas.getContext("2d");
+  var phaseEl = document.getElementById("phase");
+  var frameEl = document.getElementById("frame");
+  var runEl = document.getElementById("run");
+  var samplesEl = document.getElementById("samples");
+  var replayEl = document.getElementById("replay");
+  var exportEl = document.getElementById("export");
+  var fullscreenEl = document.getElementById("fullscreen");
+  var toggleUiEl = document.getElementById("toggleUi");
+  var exportDialogEl = document.getElementById("exportDialog");
+  var exportTextEl = document.getElementById("exportText");
+  var closeExportEl = document.getElementById("closeExport");
+
+  var run = null;
+  var runCounter = 0;
+  var pendingReplay = false;
+
+  function drawHeader(frame, bits) {
+    ctx.fillStyle = "#000000";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.font = "600 26px ui-monospace, SFMono-Regular, Consolas, monospace";
+    ctx.fillText("SOURCE FRAME", 64, 62);
+    ctx.font = "700 140px ui-monospace, SFMono-Regular, Consolas, monospace";
+    ctx.fillText(String(frame).padStart(6, "0"), 60, 200);
+
+    ctx.font = "600 18px ui-monospace, SFMono-Regular, Consolas, monospace";
+    ctx.fillText("17-BIT FRAME BAR  WHITE=1  MSB LEFT", LAYOUT.frame_bar.x, 44);
+
+    var bar = LAYOUT.frame_bar;
+    for (var i = 0; i < bar.cells; i++) {
+      var bit = bits[i];
+      var x = bar.x + i * (bar.cell_width + bar.gap);
+      ctx.fillStyle = bit ? "#ffffff" : "#000000";
+      ctx.fillRect(x, bar.y, bar.cell_width, bar.cell_height);
+      ctx.strokeStyle = bit ? "#374151" : "#000000";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 1, bar.y + 1, bar.cell_width - 2, bar.cell_height - 2);
+
+      ctx.fillStyle = "#374151";
+      ctx.font = "500 14px ui-monospace, SFMono-Regular, Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(String(bar.cells - 1 - i), x + bar.cell_width / 2, bar.y + bar.cell_height + 24);
+    }
+    ctx.textAlign = "left";
+  }
+
+  function drawStaticReference() {
+    var r = LAYOUT.static_reference;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(r.x, r.y, r.width, r.height);
+    ctx.strokeStyle = "#111827";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(r.x + 1.5, r.y + 1.5, r.width - 3, r.height - 3);
+
+    ctx.fillStyle = "#000000";
+    ctx.font = "700 24px ui-monospace, SFMono-Regular, Consolas, monospace";
+    ctx.fillText("STATIC REFERENCE / FIXED BASELINE", r.x + 20, r.y + 34);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(r.x + 20, r.y + 48, 1280, 164);
+    ctx.clip();
+    ctx.font = "500 20px ui-monospace, SFMono-Regular, Consolas, monospace";
+    for (var i = 0; i < STATIC_ROWS.length; i++) {
+      ctx.fillText(STATIC_ROWS[i], r.x + 20, r.y + 78 + i * 36);
+    }
+    ctx.restore();
+
+    // Fixed fine-texture swatches give a stationary high-frequency baseline.
+    var sx = r.x + 1340;
+    var sy = r.y + 46;
+    ctx.fillStyle = "#000000";
+    for (var b = 0; b < 52; b++) ctx.fillRect(sx + b * 8, sy, 4, 52);
+    ctx.strokeStyle = "#111827";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(sx - 1, sy - 1, 418, 54);
+    for (var cy = 0; cy < 8; cy++) {
+      for (var cx = 0; cx < 68; cx++) {
+        if ((cx + cy) % 2 === 0) ctx.fillRect(sx + cx * 6, sy + 68 + cy * 6, 6, 6);
+      }
+    }
+    ctx.strokeRect(sx - 1, sy + 67, 410, 50);
+  }
+
+  function drawMovingTexture(scrollPx) {
+    var r = LAYOUT.motion;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(r.x, r.y, r.width, r.height);
+    ctx.strokeStyle = "#111827";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(r.x + 1.5, r.y + 1.5, r.width - 3, r.height - 3);
+    ctx.fillStyle = "#000000";
+    ctx.font = "600 18px ui-monospace, SFMono-Regular, Consolas, monospace";
+    ctx.fillText("MOVING SMALL-TEXT TEXTURE (SCROLLS HORIZONTALLY)", r.x + 4, r.y - 12);
+
+    var offset = ((scrollPx % TILE_WIDTH) + TILE_WIDTH) % TILE_WIDTH;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(r.x, r.y, r.width, r.height);
+    ctx.clip();
+    ctx.fillStyle = "#000000";
+    ctx.font = "600 18px ui-monospace, SFMono-Regular, Consolas, monospace";
+    var tiles = Math.ceil((r.width + TILE_WIDTH) / TILE_WIDTH);
+    for (var t = 0; t < tiles; t++) {
+      var tx = r.x - offset + t * TILE_WIDTH;
+      for (var row = 0; row < MOVING_ROWS.length; row++) {
+        ctx.fillText(MOVING_ROWS[row], tx, r.y + 34 + row * 42);
+      }
+    }
+    ctx.restore();
+  }
+
+  function paintFrame(frame) {
+    var described = describeFrame(frame);
+    var bits = frameBits(frame);
+    ctx.save();
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    drawHeader(frame, bits);
+    drawStaticReference();
+    drawMovingTexture(described.scroll_px);
+    ctx.restore();
+    return described;
+  }
+
+  function updateUi() {
+    var current = run ? run.current_frame : 0;
+    var info = describeFrame(current);
+    phaseEl.textContent = info.phase_label;
+    frameEl.textContent = String(current).padStart(6, "0");
+    runEl.textContent = String(run ? run.run_id : 0);
+    samplesEl.textContent = String(run ? run.samples.length : 0);
+  }
+
+  function recordSample(rafMs, frame, changed) {
+    var info = describeFrame(frame);
+    run.samples.push({
+      raf_ms: roundMs(rafMs),
+      t_ms: roundMs(rafMs - run.started_raf_ms),
+      frame: frame,
+      changed: changed,
+      phase: info.phase
+    });
+    if (changed) run.source_frames.push(frame);
+  }
+
+  function startRun(rafMs) {
+    run = {
+      run_id: ++runCounter,
+      started_raf_ms: rafMs,
+      current_frame: 0,
+      samples: [],
+      source_frames: []
+    };
+    pendingReplay = false;
+    paintFrame(0);
+    recordSample(rafMs, 0, true);
+    updateUi();
+  }
+
+  function advanceRun(rafMs) {
+    var elapsed = rafMs - run.started_raf_ms;
+    var due = Math.max(0, Math.floor((elapsed * SOURCE_HZ) / 1000 + 1e-9));
+    if (due > run.current_frame) {
+      run.current_frame = due;
+      paintFrame(due);
+      recordSample(rafMs, due, true);
+      updateUi();
+    } else {
+      recordSample(rafMs, run.current_frame, false);
+    }
+  }
+
+  function tick(rafMs) {
+    if (!run || pendingReplay) startRun(rafMs);
+    else advanceRun(rafMs);
+    window.requestAnimationFrame(tick);
+  }
+
+  function replay() {
+    pendingReplay = true;
+    updateUi();
+  }
+
+  function status() {
+    var current = run ? run.current_frame : 0;
+    var info = describeFrame(current);
+    return {
+      run_id: run ? run.run_id : 0,
+      frame: current,
+      phase: info.phase,
+      phase_label: info.phase_label,
+      sample_count: run ? run.samples.length : 0,
+      source_frame_count: run ? run.source_frames.length : 0,
+      started_raf_ms: run ? roundMs(run.started_raf_ms) : null,
+      pending_replay: pendingReplay
+    };
+  }
+
+  function exportData() {
+    var active = run;
+    return {
+      schema: "touchweave.motion.v1",
+      source_hz: SOURCE_HZ,
+      evidence: "source_raf",
+      note: "Source requestAnimationFrame timing only; not independent actual desktop presentation evidence.",
+      time_origin: "performance_ms_relative_to_first_rAF_of_run",
+      frame_number_bar: {
+        bits: BAR_BITS,
+        msb_first: true,
+        white_is_one: true,
+        modulo: BAR_MODULO
+      },
+      phase_schedule: PHASES.map(function (p) {
+        return {
+          id: p.id,
+          label: p.label,
+          frames: p.frames,
+          velocity_px_per_s: p.velocity_px_per_s
+        };
+      }),
+      run_id: active ? active.run_id : 0,
+      started_raf_ms: active ? roundMs(active.started_raf_ms) : null,
+      source_frames: active ? active.source_frames.slice() : [],
+      samples: active ? active.samples.map(function (s) {
+        return {
+          raf_ms: s.raf_ms,
+          t_ms: s.t_ms,
+          frame: s.frame,
+          changed: s.changed,
+          phase: s.phase
+        };
+      }) : []
+    };
+  }
+
+  function renderFrame(frame) {
+    return paintFrame(frame);
+  }
+
+  replayEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    replay();
+  });
+
+  exportEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    exportTextEl.value = JSON.stringify(exportData());
+    exportDialogEl.hidden = false;
+  });
+
+  closeExportEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    exportDialogEl.hidden = true;
+  });
+
+  fullscreenEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    if (document.fullscreenElement) {
+      if (document.exitFullscreen) document.exitFullscreen();
+    } else if (document.documentElement.requestFullscreen) {
+      var request = document.documentElement.requestFullscreen();
+      if (request && request.catch) {
+        request.catch(function () {
+          disclaimerEl.textContent = "浏览器未允许全屏；请手动隐藏地址栏后继续。";
+        });
+      }
+    } else {
+      disclaimerEl.textContent = "此浏览器不支持全屏按钮；请手动隐藏地址栏后继续。";
+    }
+  });
+
+  document.addEventListener("fullscreenchange", function () {
+    fullscreenEl.textContent = document.fullscreenElement ? "退出全屏" : "全屏";
+  });
+
+  toggleUiEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    if (!document.body || !document.body.classList) return;
+    var hidden = document.body.classList.toggle("ui-hidden");
+    toggleUiEl.textContent = hidden ? "显示界面" : "隐藏界面";
+  });
+
+  var disclaimerEl = document.getElementById("disclaimer");
+
+  window.motionTest = {
+    schema: "touchweave.motion.test.v1",
+    source_hz: SOURCE_HZ,
+    canvas: { width: WIDTH, height: HEIGHT },
+    layout: LAYOUT,
+    phase_schedule: PHASES,
+    frame_bits: frameBits,
+    describeFrame: describeFrame,
+    exportData: exportData,
+    status: status,
+    replay: replay,
+    renderFrame: renderFrame
+  };
+
+  // Show frame 0 immediately, then use real rAF callbacks as the source clock.
+  paintFrame(0);
+  updateUi();
+  window.requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
