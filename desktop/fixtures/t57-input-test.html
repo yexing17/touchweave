@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>TouchWeave · T57 独立键鼠自测页</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-user-select: none;
+    user-select: none;
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: #f4f6fa;
+    color: #18263d;
+  }
+  @media (prefers-color-scheme: dark) {
+    html, body { background: #121820; color: #e8eef7; }
+    #bar, #hud, #exportDialog { background: rgba(23, 32, 44, .92); border-color: #3a4d65; }
+    #pad { background: #17212c; }
+    button { background: #243448; color: #e8eef7; border-color: #3a4d65; }
+    .row { border-color: #263445; }
+    #exportText { background: #101820; color: #e8eef7; border-color: #3a4d65; }
+  }
+  #pad {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    background: #fff;
+    touch-action: none;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 64px 18px 24vh;
+    font-size: 17px;
+    font-weight: 600;
+    color: #64748b;
+    outline: none;
+  }
+  #pad small {
+    display: block;
+    margin-top: 8px;
+    font-size: 12px;
+    font-weight: 400;
+    opacity: .8;
+  }
+  #pad .intro { pointer-events: none; }
+  #bar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    background: rgba(255, 255, 255, .92);
+    border-bottom: 1px solid #cbd5e1;
+    pointer-events: none;
+  }
+  h1 { font-size: 13px; margin: 0 4px 0 0; font-weight: 700; white-space: nowrap; }
+  .chip {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 3px;
+    padding: 2px 6px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, .8);
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .chip b { font-variant-numeric: tabular-nums; }
+  #zeroState.ok { color: #146c43; font-weight: 700; }
+  #zeroState.bad { color: #b42318; font-weight: 700; }
+  @media (prefers-color-scheme: dark) {
+    #zeroState.ok { color: #6ee7a8; }
+    #zeroState.bad { color: #ff8a80; }
+  }
+  button {
+    min-height: 34px;
+    padding: 4px 8px;
+    border-radius: 7px;
+    border: 1px solid #cbd5e1;
+    background: #fff;
+    color: #18263d;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    pointer-events: auto;
+    touch-action: manipulation;
+  }
+  button:disabled { opacity: .45; }
+  #hud {
+    position: fixed;
+    left: 6px;
+    right: 6px;
+    bottom: 6px;
+    z-index: 2;
+    max-height: 26vh;
+    overflow: hidden;
+    padding: 5px 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, .82);
+    font-size: 10px;
+    line-height: 1.35;
+    pointer-events: none;
+  }
+  #hud * { pointer-events: none; }
+  #activeKeyList, #activeMouseList, #pos, #note, #log {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  #activeKeyList, #activeMouseList, #pos { font-size: 11px; }
+  #note { margin: 1px 0; opacity: .86; }
+  #log { overflow: hidden; }
+  .row {
+    display: grid;
+    grid-template-columns: 4em 7em 8em 1fr;
+    gap: 5px;
+    border-bottom: 1px solid #e2e8f0;
+    white-space: nowrap;
+  }
+  .row.down { color: #1d4ed8; }
+  .row.up { color: #047857; }
+  .row.cancel { color: #b42318; font-weight: 700; }
+  #exportDialog {
+    position: fixed;
+    inset: 10px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, .97);
+  }
+  #exportDialog[hidden] { display: none; }
+  #exportDialog .line { display: flex; align-items: center; gap: 6px; pointer-events: none; }
+  #exportDialog .line button { pointer-events: auto; }
+  #exportText {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    margin: 0;
+    overflow: auto;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 6px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    -webkit-user-select: text;
+    user-select: text;
+    touch-action: auto;
+    pointer-events: auto;
+  }
+  #exportDialog .hint { font-size: 11px; opacity: .75; margin: 0; }
+  @media (max-width: 760px) {
+    h1 { display: none; }
+    #pad { font-size: 15px; padding: 58px 10px 26vh; }
+    #hud { max-height: 24vh; font-size: 9px; }
+    .chip { font-size: 11px; padding: 2px 4px; }
+    button { min-height: 32px; padding: 3px 6px; font-size: 11px; }
+  }
+</style>
+</head>
+<body>
+<div id="pad" tabindex="0" aria-label="键鼠测试区域">
+  <div class="intro">
+    T57 键鼠观察区
+    <small>仅观察浏览器收到的白名单物理键码与鼠标事件；点击「开始记录」后才记录，停止或失焦即本地清零</small>
+  </div>
+</div>
+<header id="bar">
+  <h1>T57 键鼠自测</h1>
+  <span class="chip">轮次 <b id="epoch">0</b></span>
+  <span class="chip">事件 <b id="count">0</b></span>
+  <span class="chip">按键 <b id="activeKeys">0</b></span>
+  <span class="chip">鼠标 <b id="activeMouse">0</b></span>
+  <span class="chip">浏览器取消 <b id="cancels">0</b></span>
+  <span class="chip">状态 <b id="status">未开始</b></span>
+  <span class="chip"><span id="zeroState" class="ok">已归零</span></span>
+  <button id="start" type="button">开始记录</button>
+  <button id="stop" type="button" disabled>停止并清零</button>
+  <button id="export" type="button">文本</button>
+  <button id="fullscreen" type="button">全屏</button>
+</header>
+<section id="hud" aria-label="只读状态">
+  <div>活动按键：<span id="activeKeyList">无</span> · 活动鼠标：<span id="activeMouseList">无</span> · 指针：<span id="pos">—</span></div>
+  <div id="note">未开始：不记录任何事件。不读取输入文本或设备身份，不联网、不落盘，刷新即清空。</div>
+  <div id="log" role="log" aria-live="polite"></div>
+</section>
+<div id="exportDialog" hidden role="dialog" aria-label="文本记录">
+  <div class="line">
+    <b>文本记录（长按全选复制；仅本机内存）</b>
+    <button id="closeExport" type="button">关闭</button>
+  </div>
+  <p class="hint">只含白名单物理键码、鼠标事件与本页状态；不含输入文本、设备标识或个人信息。不联网、不落盘。</p>
+  <pre id="exportText" aria-label="文本记录"></pre>
+</div>
+<script>
+(function () {
+  "use strict";
+  var pad = document.getElementById("pad");
+  var logEl = document.getElementById("log");
+  var epochEl = document.getElementById("epoch");
+  var countEl = document.getElementById("count");
+  var activeKeysEl = document.getElementById("activeKeys");
+  var activeMouseEl = document.getElementById("activeMouse");
+  var cancelsEl = document.getElementById("cancels");
+  var statusEl = document.getElementById("status");
+  var zeroEl = document.getElementById("zeroState");
+  var activeKeyListEl = document.getElementById("activeKeyList");
+  var activeMouseListEl = document.getElementById("activeMouseList");
+  var posEl = document.getElementById("pos");
+  var noteEl = document.getElementById("note");
+  var startEl = document.getElementById("start");
+  var stopEl = document.getElementById("stop");
+  var exportEl = document.getElementById("export");
+  var closeExportEl = document.getElementById("closeExport");
+  var dialogEl = document.getElementById("exportDialog");
+  var exportTextEl = document.getElementById("exportText");
+  var fullscreenEl = document.getElementById("fullscreen");
+  var activeKeys = new Set();
+  var activeMouse = new Map();
+  var WHITELIST = {
+    KeyW: 1, KeyA: 1, KeyS: 1, KeyD: 1, KeyQ: 1, KeyE: 1, KeyR: 1,
+    AltLeft: 1, AltRight: 1, ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1,
+    ArrowRight: 1, Space: 1
+  };
+  var recording = false;
+  var epoch = 0;
+  var seq = 0;
+  var cancels = 0;
+  var started = performance.now();
+  var dumpLines = [];
+
+  function elapsed() {
+    return (performance.now() - started).toFixed(1);
+  }
+  function record(type, details, cls) {
+    seq += 1;
+    var line = "round=" + epoch + " seq=" + seq + " t_ms=" + elapsed() +
+      " type=" + type + (details ? " " + details : "") +
+      " activeKeys=" + activeKeys.size +
+      " activeMouse=" + mouseButtonCount() +
+      " cancels=" + cancels;
+    dumpLines.push(line);
+    exportTextEl.textContent = dumpLines.join("\n");
+    var row = document.createElement("div");
+    row.className = "row" + (cls ? " " + cls : "");
+    var a = document.createElement("span");
+    var b = document.createElement("span");
+    var c = document.createElement("span");
+    var d = document.createElement("span");
+    a.textContent = "#" + seq;
+    b.textContent = "t+" + elapsed() + "ms";
+    c.textContent = type;
+    d.textContent = (details || "") + " 按键=" + activeKeys.size + " 鼠标=" + mouseButtonCount();
+    row.appendChild(a);
+    row.appendChild(b);
+    row.appendChild(c);
+    row.appendChild(d);
+    logEl.appendChild(row);
+    while (logEl.children.length > 8) logEl.removeChild(logEl.firstChild);
+    renderStatus();
+  }
+  function mods(e) {
+    return "ctrl=" + (e.ctrlKey ? 1 : 0) +
+      " alt=" + (e.altKey ? 1 : 0) +
+      " shift=" + (e.shiftKey ? 1 : 0) +
+      " meta=" + (e.metaKey ? 1 : 0);
+  }
+  function stopLocal(type, label) {
+    var beforeKeys = activeKeys.size;
+    var beforeButtons = mouseButtonCount();
+    activeKeys.clear();
+    activeMouse.clear();
+    if (!recording) {
+      renderStatus();
+      return false;
+    }
+    recording = false;
+    startEl.disabled = false;
+    stopEl.disabled = true;
+    posEl.textContent = "—";
+    record(type, "clearedKeys=" + beforeKeys + " clearedButtons=" + beforeButtons);
+    noteEl.textContent = label + "：本地清零 按键 " + beforeKeys + "→0，鼠标 " +
+      beforeButtons + "→0；这不是收到抬起，也不代表设备断开；需手动重新开始。";
+    renderStatus();
+    return true;
+  }
+  function mouseButtonCount() {
+    var total = 0;
+    activeMouse.forEach(function (buttons) { total += buttons.size; });
+    return total;
+  }
+  function renderStatus() {
+    var keys = activeKeys.size;
+    var buttons = mouseButtonCount();
+    epochEl.textContent = String(epoch);
+    countEl.textContent = String(seq);
+    activeKeysEl.textContent = String(keys);
+    activeMouseEl.textContent = String(buttons);
+    cancelsEl.textContent = String(cancels);
+    if (recording) statusEl.textContent = "记录中";
+    else if (epoch === 0) statusEl.textContent = "未开始";
+    else statusEl.textContent = "已停止";
+    if (keys === 0 && buttons === 0) {
+      zeroEl.textContent = "已归零";
+      zeroEl.className = "ok";
+    } else {
+      zeroEl.textContent = "未归零";
+      zeroEl.className = "bad";
+    }
+    activeKeyListEl.textContent = keys === 0 ? "无" : Array.from(activeKeys).join(" ");
+    if (buttons === 0) {
+      activeMouseListEl.textContent = "无";
+    } else {
+      var mouseItems = [];
+      activeMouse.forEach(function (buttonsSet, pointerId) {
+        buttonsSet.forEach(function (button) {
+          mouseItems.push("P" + pointerId + ":B" + button);
+        });
+      });
+      activeMouseListEl.textContent = mouseItems.join(" ");
+    }
+  }
+  function start() {
+    if (recording) return;
+    activeKeys.clear();
+    activeMouse.clear();
+    epoch += 1;
+    seq = 0;
+    cancels = 0;
+    started = performance.now();
+    logEl.textContent = "";
+    dumpLines = [];
+    exportTextEl.textContent = "";
+    posEl.textContent = "—";
+    recording = true;
+    startEl.disabled = true;
+    stopEl.disabled = false;
+    noteEl.textContent = "记录中：只记录白名单物理键码与测试区鼠标事件；失焦、切后台或停止即本地清零并停止。";
+    renderStatus();
+    if (pad.focus) pad.focus();
+  }
+  startEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    start();
+  });
+  stopEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    if (!stopLocal("local_stop", "已主动停止")) {
+      noteEl.textContent = "当前未在记录，本地活动状态为 0；点「开始记录」重新观察。";
+    }
+  });
+  window.addEventListener("keydown", function (e) {
+    if (!recording || e.isComposing || !document.hasFocus()) return;
+    var code = e.code;
+    if (!WHITELIST[code]) return;
+    e.preventDefault();
+    activeKeys.add(code);
+    record("keydown", "code=" + code + " keyCode=" + e.keyCode +
+      " repeat=" + (e.repeat ? 1 : 0) + " loc=" + e.location + " " + mods(e), "down");
+  }, true);
+  window.addEventListener("keyup", function (e) {
+    if (!recording || e.isComposing || !document.hasFocus()) return;
+    var code = e.code;
+    if (!WHITELIST[code]) return;
+    e.preventDefault();
+    var orphan = !activeKeys.has(code);
+    activeKeys.delete(code);
+    record("keyup", "code=" + code + " keyCode=" + e.keyCode +
+      " repeat=" + (e.repeat ? 1 : 0) + " loc=" + e.location + " " + mods(e) +
+      (orphan ? " orphan=1" : ""), "up");
+  }, true);
+  function pointerTypeAllowed(e) {
+    return e.pointerType === "mouse" || e.pointerType === "pen";
+  }
+  function pointerDetails(e) {
+    return "pointerId=" + e.pointerId +
+      " pointerType=" + (e.pointerType || "unknown") +
+      " button=" + e.button + " buttons=" + e.buttons +
+      " x=" + Math.round(e.clientX) + " y=" + Math.round(e.clientY);
+  }
+  function buttonsFromMask(mask) {
+    var set = new Set();
+    if (mask & 1) set.add(0);
+    if (mask & 2) set.add(2);
+    if (mask & 4) set.add(1);
+    if (mask & 8) set.add(3);
+    if (mask & 16) set.add(4);
+    return set;
+  }
+  function syncPointerButtons(e) {
+    var set = buttonsFromMask(e.buttons || 0);
+    if (set.size === 0 && e.button >= 0 && e.type === "pointerdown") set.add(e.button);
+    if (set.size === 0) activeMouse.delete(e.pointerId);
+    else activeMouse.set(e.pointerId, set);
+  }
+  pad.addEventListener("pointerdown", function (e) {
+    if (!recording || !document.hasFocus() || !pointerTypeAllowed(e)) return;
+    e.preventDefault();
+    syncPointerButtons(e);
+    try {
+      if (pad.setPointerCapture) pad.setPointerCapture(e.pointerId);
+    } catch (_) {}
+    posEl.textContent = Math.round(e.clientX) + "," + Math.round(e.clientY);
+    record("pointerdown", pointerDetails(e), "down");
+  }, { passive: false });
+  window.addEventListener("pointermove", function (e) {
+    if (!recording || !document.hasFocus() || !pointerTypeAllowed(e)) return;
+    if (activeMouse.has(e.pointerId)) syncPointerButtons(e);
+    posEl.textContent = Math.round(e.clientX) + "," + Math.round(e.clientY);
+    record("pointermove", pointerDetails(e));
+  }, { passive: false });
+  window.addEventListener("pointerup", function (e) {
+    if (!recording || !document.hasFocus() || !pointerTypeAllowed(e)) return;
+    if (!activeMouse.has(e.pointerId)) return;
+    syncPointerButtons(e);
+    posEl.textContent = Math.round(e.clientX) + "," + Math.round(e.clientY);
+    record("pointerup", pointerDetails(e), "up");
+  }, { passive: false });
+  window.addEventListener("pointercancel", function (e) {
+    if (!recording || !document.hasFocus() || !pointerTypeAllowed(e)) return;
+    if (!activeMouse.has(e.pointerId)) return;
+    activeMouse.delete(e.pointerId);
+    cancels += 1;
+    record("pointercancel", pointerDetails(e), "cancel");
+  }, { passive: false });
+  pad.addEventListener("wheel", function (e) {
+    if (!recording || !document.hasFocus()) return;
+    e.preventDefault();
+    posEl.textContent = Math.round(e.clientX) + "," + Math.round(e.clientY);
+    record("wheel", "dx=" + Math.round(e.deltaX) + " dy=" + Math.round(e.deltaY) +
+      " mode=" + e.deltaMode + " x=" + Math.round(e.clientX) + " y=" + Math.round(e.clientY));
+  }, { passive: false });
+  pad.addEventListener("contextmenu", function (e) {
+    if (recording) e.preventDefault();
+  });
+  window.addEventListener("blur", function () {
+    stopLocal("local_blur", "焦点丢失");
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) stopLocal("local_hidden", "页面不可见");
+  });
+  window.addEventListener("pagehide", function () {
+    stopLocal("local_pagehide", "页面离开");
+  });
+  exportEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    dialogEl.hidden = false;
+    exportTextEl.textContent = dumpLines.join("\n");
+  });
+  closeExportEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    dialogEl.hidden = true;
+  });
+  fullscreenEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    if (document.fullscreenElement) {
+      if (document.exitFullscreen) document.exitFullscreen();
+    } else if (document.documentElement.requestFullscreen) {
+      var request = document.documentElement.requestFullscreen();
+      if (request && request.catch) {
+        request.catch(function () {
+          noteEl.textContent = "浏览器未允许全屏；请手动隐藏地址栏后继续。";
+        });
+      }
+    } else {
+      noteEl.textContent = "此浏览器不支持全屏按钮；请手动隐藏地址栏后继续。";
+    }
+  });
+  document.addEventListener("fullscreenchange", function () {
+    fullscreenEl.textContent = document.fullscreenElement ? "退出全屏" : "全屏";
+  });
+  renderStatus();
+})();
+</script>
+</body>
+</html>

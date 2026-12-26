@@ -92,6 +92,33 @@
 7. **判定口径**：`onCompleted` 只证明平台完成注入，不证明目标应用接收或处理；通过须以接收页日志与活动触点为准。每项记录正常与异常路径；出现残留触点、无法确认抬手或版本差异时标“未测/失败”，并保留原始日志。
 8. **脱敏与保存**：公开摘要只保留 Android 版本/API、设备代号、构建摘要、连接方式（USB/蓝牙）、事件序列摘要、pointer 集合变化与结论；不公开序列号、IMEI、账号、原始屏幕截图或个人设备名。原始日志与录屏只留本机。
 
+### 浏览器离线键鼠观察页（T57 补充夹具，不是原生测试应用）
+
+仓库内 `desktop/fixtures/t57-input-test.html` 是仅在本机浏览器运行的独立离线观察页（行为测试 `t57-input-test.test.mjs`、无头浏览器测试 `t57-input-test.browser.test.mjs`，复用 `browser-harness.mjs`；不是 Android 原生接收页）。它只用于补充 T57 中“系统已连接 HID 键鼠在浏览器页面可见什么”的页面侧证据：
+
+- **离线与隐私**：单 HTML、内联 CSS/JS，CSP `default-src 'none'`；无外部请求/脚本，无 Cookie/localStorage/sessionStorage/IndexedDB，无权限或网络 API。页面没有 `<input>`/`<textarea>`/`contenteditable`，从不读取可打印 `event.key`、剪贴板或输入法文本；导出仅为内存只读文本，刷新即清空。仅记录白名单物理键码（`KeyW/KeyA/KeyS/KeyD/KeyQ/KeyE/KeyR/AltLeft/AltRight/Arrow*/Space`）的 down/up/repeat/修饰键与浏览器键码，忽略其他键与 `isComposing` 合成事件；只在用户点「开始记录」且页面获焦时观察。鼠标只观察从测试区开始的按下；窗口级监听与 pointer capture 让区外松开仍能清零。
+- **停止、取消与本地清零**：`keyup`/`pointerup` 只代表浏览器收到真实抬键事件；`pointercancel` 是浏览器取消。主动停止（`local_stop`）、失焦（`local_blur`）、页面隐藏（`local_hidden`）、`pagehide`（`local_pagehide`）都会清除本地活动按键/鼠标状态、停止记录并记录清理前后数量，不伪装成收到抬起，不自动恢复；重新开始必须再点「开始记录」，停止后的旧事件不记录，重新开始后迟到的 `keyup` 标为 `orphan=1`。
+- **人工用法（自有设备）**：把该单文件复制到自有设备并以浏览器打开（不放到公开位置、不需要服务器），用系统设置连接键鼠后点「开始记录」，测试白名单按键、拖动/左右键/滚轮、停止并清零、切到其他应用再返回；需留存时点「文本」仅在本机复制，公开前脱敏。
+- **复核命令（无头、无需手机）**：
+
+```text
+node desktop/fixtures/t57-input-test.test.mjs
+node desktop/fixtures/t57-input-test.browser.test.mjs
+```
+
+无头脚本找不到 Chromium/Edge 时以退出码 2 明确报告跳过；浏览器脚本使用 `desktop/target/fixture-browser-*` 临时 profile 并在结束清理。自动化只验证页面自身行为（Node VM 行为；无头 Chromium 的 568×320/640×360 布局、真实键盘/鼠标/滚轮、主动停止、导出对话框与切换到第二标签页后的真实失焦清零），不是手机证据。
+
+| 页面可观察项 | 对 T57 的用途 | 浏览器可观测边界 |
+|---|---|---|
+| 白名单键 down/up、repeat、修饰键、浏览器 `code`/`keyCode`/`location` | 辅助 T57-04：系统已连接 HID 键盘时检查 DOM 按键配对序列 | 不是 Android `KeyEvent`：无原生 action/repeatCount/metaState/deviceId/scanCode/`FLAG_CANCELED`/source；不能证明全部按键或系统取消路径 |
+| 鼠标/触控板 pointer 事件、`buttons` 掩码、滚轮 delta、坐标 | 辅助 T57-05：检查浏览器对悬停、拖动、左右键、滚轮的分发 | 无 `onGenericMotionEvent`、无 `SOURCE_MOUSE`/`SOURCE_TOUCHPAD` 区分；无头 Chromium 实测中同一指针的 chorded 按键按下/抬起表现为 `pointermove` + `buttons` 掩码变化而非独立 `pointerdown/up`；坐标/滚轮量受浏览器缩放影响 |
+| `blur`、`visibilitychange`、`pagehide` 与清理前后计数 | 辅助 T57-08/16：记录页面失焦/隐藏时间线、活动集合归零、回前台不自动恢复且不重放旧按下 | 只覆盖浏览器页面生命周期；不等于 Android `onPause`/`onStop`、系统指针捕获收回或设备端抬手 |
+| `pointercancel`、主动停止/失焦/隐藏清零、迟到的 `orphan=1` | 辅助 T57-13/16：观察浏览器取消、主动停止、本地清零语义与停止后不记录后续事件 | 无法观察系统/无障碍取消、服务生命周期、锁屏/旋转或真实拔线；本地清零不等于手机/系统侧已释放 |
+| 系统已连接 HID 是否在页面产生事件 | 仅辅助 T57-02/03：人工观察系统配对/接入后页面是否收到白名单键鼠事件 | 页面无法区分 USB/蓝牙/设备来源，无法观察设备 add/remove、`InputDevice` 描述符或 `isExternal()`；不能声称实际接入或断开已验证 |
+| 外部操作前后页面是否仍收到事件 | 仅辅助 T57-15：作为外部拒绝/撤销/断开动作前后的可见性旁证 | 页面不申请、不读取、不验证 USB/蓝牙/无障碍或运行时权限，无权限弹窗/拒绝/撤销状态；不能证明原生权限路径 |
+
+**不覆盖的 T57 项**：T57-01（版本与 `InputDevice` 基线）、T57-06（Android 指针捕获相对移动）、T57-07（触摸多指追踪，仍用既有 `m0-touch-test.html`，本页忽略 touch）、T57-09–12/14（无障碍服务、手势输出、跨应用）及 T57-15 的原生权限验证均不在本页能力内，保持“未测”。本页只作页面侧补充证据，不能替代真机原生接收页；第一节矩阵仍为“未测”，不据此宣称产品支持。
+
 ## 六、限制、未测项与后续决定
 
 - **未测**：本文未操作真机；T57-01 至 T57-16 运行时结果全部未测；所有“可用/受限”仅为文档或源码层面的可行性判断。
