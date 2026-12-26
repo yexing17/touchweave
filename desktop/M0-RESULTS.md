@@ -51,3 +51,39 @@ Windows 10 x64 远程桌面会话断开，POCO F2 Pro（lmi，Android 10）横�
 1. 交互式桌面确认中文输入法候选、实体 Alt 短按、预览焦点、全屏、失焦停止与缩放。当前 Alt 依赖帧内修饰键状态，快速点按可能遗漏。连接阶段取消可能等待 ADB 子命令超时。
 2. 在允许的触摸测试页核对实际视频色彩、坐标和多指操作。分开测 USB 和无线、按键到手机、手机到桌面，补足冷启动、30 分钟呈现帧率、掉帧与资源占用。不得用模拟结果代替真机报告。
 3. 实测平台硬解和 Linux、macOS 的运行与打包。现阶段仅交付 Windows x64 本地样机。旧库迁移、个人布局恢复与完整编辑属于后续阶段。
+
+## M0.2 生命周期合成验证 · 2026-12-26（#5）
+
+**结论（仅合成回环）**：连接与首帧取消、迟到响应隔离、停止队列语义、正常释放、失联停发、重连仅预览、自有资源清理与旧会话停止门控的合成路径通过。会话 Drop 不再同步等待 ADB 子进程或套接字清理；清理在工作线程继续。未在真实手机或可交互桌面复核：手机端是否残留触点、实际抬手反馈、其他工具的真实 ADB 进程/转发以及真实窗口返回耗时均未测，T24、T35、T41 不整体标记通过。
+
+### 环境、构建与操作
+
+- 环境：Windows 10 x64，当前桌面会话断开，未连接或操作手机；Rust 1.101.0 release；离线 GPU 回读使用 wgpu Vulkan；FFmpeg 8 仅用于既有回环视频用例。
+- 构建：基线 `5831591` 加本议题改动。`cargo test --locked --release --manifest-path desktop/Cargo.toml -- --include-ignored` 共 26 项通过；串行复测加 `--test-threads=1` 获得下表时长。`cargo clippy --locked --release --manifest-path desktop/Cargo.toml --all-targets -- -D warnings` 与 `cargo fmt` 通过。
+- 合成入口：本机回环 TCP 双通道、伪首帧、可阻塞/可控放行的写入端、可控延迟门与长命令子进程（`ping -n 30` 模拟阻塞 ADB）；测试目录使用不存在的隔离路径，不调用真实 ADB 设备操作。`wait_background` 在窗口关闭后最多等待 10 s 以覆盖最坏路径（短转发 2 s、按唯一 socket 名查列 2 s、移除自有转发 2 s、删除远端文件 2 s），返回值超时会向标准错误报告；正常路径立即返回。
+- 计时口径：下表微秒/毫秒是测试线程用 `Instant` 包住 `Session` 的 `Drop`、`stop`、`cancel` 调用或从取消/停止请求到清理完成（`Shared.done`）测得的耗时；不是实际交互窗口的返回/绘制耗时，后者因桌面断开未测。清理耗时从取消、停止或 Drop 之前起算，包含对端读取与线程收尾，不把读取 EOF 之后的尾段当总耗时。
+
+### 用例记录
+
+| 用例/场景 | 操作与条件 | 预期 | 合成实测与证据 | 结论 |
+|---|---|---|---|---|
+| T24/T41 延迟连接、迟到首帧取消 | 首帧前排队一次按下后 Drop；取消后放行“迟到连接”再尝试发布帧、进入双通道泵 | Drop 立即返回；取消信号可见；迟到帧拒绝；排队输入 0 字节 | `first_frame_cancel_rejects_late_frame_and_queued_touch`：Drop 2 µs；迟到发布 false；控制端 0 字节；Drop 到清理完成 2.4 ms。`tunnel_open_canceled_before_start_skips_files_and_adb`：取消在文件/ADB 前返回 7 µs | 合成通过 |
+| T24/T41 失焦、Esc、F12 等待期取消 | 等待画面时触发取消（`Session::cancel`），再放行迟到连接与迟到首帧；主窗口判定将失焦/Esc/F12 映射为取消等待（离线演示不取消以保持离屏冒烟） | 错误立即可见；迟到结果不恢复预览；无控制写入与排队发送 | `cancel_while_waiting_rejects_late_preview_and_sends_nothing`：同步取消 11 µs；Drop 3 µs；取消到清理完成 2.3 ms；迟到发布 false；控制端 0 字节。`focus_loss_and_preview_state_gate_takeover`：失焦/Esc/F12 均触发停止，`interrupt_action` 在无首帧时均为 `CancelPending` | 合成通过（实际窗口失焦未测） |
+| T24/T41 阻塞 ADB 子命令取消 | ADB 子命令阻塞 30 s，80 ms 后取消 | 杀子进程并尽快返回，不等待 8 s 总超时 | `active_command_is_killed_and_cancel_returns_promptly`：总耗时 82.4 ms（含预定 80 ms 延迟），取消标志后 2.1–11.5 ms 返回，错误类型 `Interrupted` | 合成通过 |
+| T35/T41 停止排队与阻塞发送端 | 阻塞写入端在第二触点 Move 时卡住；期间排队第三触点并发出停止，再放行写入 | 只对真正写入过的活动触点各发一次抬手；未写入的排队触点丢弃；不重放 | `blocked_sender_stop_releases_only_actually_sent_contacts`：写入合计 96 字节 = Down + Move + 1 次合成 Up；第三触点 0 字节；停止应用代数 1；仅 1 个活动触点被释放 | 合成通过 |
+| T35/T41 正常停止排空 | 已发送 Down 且对端读到后调用 `stop`，等待 Up 并 Drop | 实际活动触点恰好一次 Up；Drop 不阻塞；无重复抬手 | `normal_stop_releases_active_once_without_blocking_drop`：停止请求到对端读到 Up 29 µs；Drop 2 µs；停止请求到清理/EOF 完成 59.6 ms（含 50 ms 读超时收尾），之后无重复字节；既有 `loopback_video_and_touch` 仍验证 6 事件 192 字节 | 合成通过 |
+| T35 旧回调失效、切机隔离 | 旧会话发送 Down 并读到后 `stop` + Drop，立即建新会话；旧控制端核对 Up 与 EOF；新控制端观察 120 ms；旧状态再尝试发布 | 旧触点只释放一次；新设备零输入；旧回调失效；新预览不受影响 | `switch_device_releases_sent_contacts_and_never_replays_to_new_peer`：旧 Drop 2 µs，旧停止到完成 61.1 ms；旧端收到一次 Up 后 EOF；新端 120 ms 0 字节；旧发布 false；新会话 epoch 0、帧在、计数 1、无错误；新 Drop 8 µs、到清理完成 47.7 ms | 合成通过 |
+| T35/T41 持键断线、重连预览 | 旧会话已发 Down 后关闭控制端模拟拔线；本地尝试补发抬手并等待迟到回调；新建重连会话观察 150 ms，再显式发一次新 Down | 失联后本地停发、帧清除并报错；旧抬手/回调不重放；重连只预览、无自动输入 | `disconnect_while_held_stops_sending_and_reconnect_stays_preview`：28 µs 检测失联；帧空且错误在；旧 Drop 5 µs、Drop 后清理 62.5 ms；重连 150 ms 读到 0 字节，预览 epoch 0/帧在/计数 1/无错误；显式新按下送达；重连 Drop 4 µs、清理 32.7 ms | 合成通过（手机残留未测） |
+| T35 旋转/旧 epoch 排队 | 首帧后推进会话 epoch（模拟方向/尺寸变化），再投递旧 epoch 按下 | 旧 epoch 触摸被拒绝、零写入、错误提示 | `stale_epoch_touch_is_rejected_without_writing`：报“视频会话已改变”，控制端 0 字节，会话取消；协议层 `split_stream_and_rotation` 仍通过 | 合成通过 |
+| T41 反复进入退出 | 连续 20 次创建待连接会话并 Drop，分别等待清理完成 | 每次返回不等待清理；20 次后台清理都结束 | `repeated_enter_exit_cleanup_stays_off_ui_thread`：最大 Drop 3 µs，平均清理 7.8 ms，20 次完成 | 合成通过 |
+| T24/T35 旧会话停止门控 | 旧会话连接含首帧，停止/清理后台延迟 150 ms；新接管判定要求旧停止释放已完成 | 旧停止释放完成前禁止新接管，且不阻塞 UI Drop | `session_watch_stays_pending_until_background_stop_ends`：Drop 10 µs，停止完成前 `watch.finished()==false`，150 ms 后台结束后为 true；`can_take_over` 在 `settled=false` 时为 false | 合成通过 |
+| T24/T35/T41 自有资源清理 | 核对已推包/已获端口清理计划、按唯一 `scrcpy_<sid>` 远端 socket 名筛选 `forward --list`、自有长命令子进程回收；测试目录为不存在的隔离路径 | 只杀自有子进程，只移除自有端口/远端文件；按唯一 socket 名回收未知端口的自有转发；不执行 `kill-server`；不影响其他转发 | `cleanup_plan_targets_only_own_forward_and_remote_file`：精确为 `-t 42 forward --remove tcp:34567` 与 `-t 42 shell rm -f /data/local/tmp/tw-own.jar`；`owned_forward_list_matches_only_unique_socket`：仅匹配本 socket 的两项，忽略其他 socket 与非匹配行；`tunnel_drop_kills_its_server_child_promptly`：Drop 1.1 ms 且子进程管道 EOF | 合成通过（真实 ADB 未执行） |
+| 桌面离屏可运行性 | 发布 exe `--probe` 与 `--smoke`（离线演示，无手机） | 建窗、GPU 回读与关闭后后台清理不挂起 | `--probe` 总 3.60 s（`home_gpu_ms=616`）；`--smoke` 总 6.89 s（Vulkan，`rendered=1110x680 first_update_ms=1013 decoded=246`，无错误输出） | 离屏冒烟通过，非交互/真机 |
+
+### 剩余真机步骤（未测）
+
+1. 在可交互 Windows 桌面与授权测试手机（USB、无线分开）通过实际窗口操作：在延迟握手/等待首帧时分别点返回、切换设备、切窗失焦、旋转、关闭窗口；记录实际窗口返回与绘制耗时、真实清理耗时，核对本次 `adb forward`（含未知端口按唯一 socket 回收）、临时 `scrcpy-server` 与自有子进程清除，同时核对其他工具进程与转发保持不变。
+2. 接管中按住 Q/方向/空格等键实拔数据线并重连：分别记录桌面本地立即停发、错误与残留风险提示、旧队列丢弃、重新选择后只进入只读预览且不自动重放；在手机端触摸测试页单独取证残留触点与真实抬手，未取得手机证据前“实际抬手”保持未测。
+3. 复核连接后失焦/最小化、持键旋转、反复进入退出时的真机触摸反馈；当前仅有窗口事件/接管判定、停止代际释放与旧输入释放的合成验证，不能据此宣称手机端已释放。
+4. 用真实 ADB server 与测试手机验证 push/forward/握手各阶段取消、未知端口转发列表回收、窗口关闭时后台清理与进程退出等待（含 10 s 超时告警）；当前只验证长命令被杀、清理参数、唯一 socket 匹配、自有子进程回收与回环通道。
+5. Linux/macOS 实机运行与交互输入（#4）另行验收；本轮未改输入映射逻辑。仅“发出消息”不表示手机触摸已验证。

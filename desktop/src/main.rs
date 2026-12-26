@@ -68,7 +68,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([720., 470.]),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "TouchWeave  ·  M0",
         opts,
         Box::new(move |cc| {
@@ -85,6 +85,7 @@ fn main() -> eframe::Result {
                 scan: None,
                 last_scan: None,
                 session: None,
+                draining: Vec::new(),
                 input: Input::default(),
                 layout: DEFAULTS,
                 epoch: 0,
@@ -102,7 +103,11 @@ fn main() -> eframe::Result {
                 previous_focus: false,
             }))
         }),
-    )
+    );
+    if !session::wait_background(Duration::from_secs(10)) {
+        eprintln!("后台清理超时，请检查 ADB 转发与临时服务文件");
+    }
+    result
 }
 fn style(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -135,6 +140,40 @@ fn style(ctx: &egui::Context) {
             .insert(egui::TextStyle::Button, FontId::proportional(15.));
     });
 }
+fn stop_requested(i: &egui::InputState) -> bool {
+    i.key_pressed(Key::Escape)
+        || i.key_pressed(Key::F12)
+        || i.events
+            .iter()
+            .any(|e| matches!(e, egui::Event::WindowFocused(false)))
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Interrupt {
+    None,
+    StopInput,
+    CancelPending,
+}
+fn interrupt_action(stop: bool, focused: bool, frame_shown: bool) -> Interrupt {
+    if stop || !focused {
+        if frame_shown {
+            Interrupt::StopInput
+        } else {
+            Interrupt::CancelPending
+        }
+    } else {
+        Interrupt::None
+    }
+}
+fn can_take_over(
+    frame_shown: bool,
+    focused: bool,
+    stop: bool,
+    frozen: bool,
+    has_error: bool,
+    settled: bool,
+) -> bool {
+    frame_shown && focused && !stop && !frozen && !has_error && settled
+}
 fn primary(label: &str) -> Button<'_> {
     Button::new(RichText::new(label).color(Color32::WHITE).strong())
         .fill(BLUE)
@@ -160,6 +199,7 @@ struct Desktop {
     scan: Option<Scan>,
     last_scan: Option<Instant>,
     session: Option<Session>,
+    draining: Vec<session::SessionWatch>,
     input: Input,
     layout: [[f32; 2]; 8],
     epoch: u64,
@@ -214,6 +254,10 @@ impl Desktop {
         ctx.request_repaint_after(Duration::from_millis(500));
     }
     fn select(&mut self, ctx: &egui::Context, d: Option<adb::Device>) {
+        self.stop();
+        if let Some(s) = &self.session {
+            self.draining.push(s.watch());
+        }
         self.title = d
             .as_ref()
             .map(|d| d.name.clone())
@@ -222,6 +266,7 @@ impl Desktop {
         self.frames = 0;
         self.first = None;
         self.epoch = 0;
+        self.frame = None;
         self.frame_shown = Default::default();
         self.previous_focus = false;
         self.layout = DEFAULTS;
@@ -229,18 +274,23 @@ impl Desktop {
         self.show_keys = true;
         self.scan = None;
         self.session = Some(Session::start(ctx.clone(), self.dir.clone(), d));
+        self.draining.retain(|watch| !watch.finished());
         ctx.request_repaint();
     }
     fn stop(&mut self) {
-        let events = self.input.stop();
-        if let Some(s) = &self.session {
-            for e in events {
-                s.send(self.epoch, e);
+        let was_armed = self.input.armed();
+        let _ = self.input.stop();
+        if was_armed {
+            if let Some(s) = &self.session {
+                s.stop();
             }
         }
     }
     fn back(&mut self) {
         self.stop();
+        if let Some(s) = &self.session {
+            self.draining.push(s.watch());
+        }
         self.session.take();
         self.frame = None;
         self.note.clear();
@@ -359,6 +409,8 @@ impl Desktop {
     }
     fn workspace(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.draining.retain(|watch| !watch.finished());
+        let prior_draining = !self.draining.is_empty();
         let s = self.session.as_ref().unwrap();
         let demo = s.demo;
         let (epoch, latest, count, error) = s.snapshot();
@@ -381,24 +433,48 @@ impl Desktop {
             self.frame = latest;
         }
         let focused = ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
-        let stop = ctx.input(|i| {
-            i.key_pressed(Key::Escape)
-                || i.key_pressed(Key::F12)
-                || i.events
-                    .iter()
-                    .any(|e| matches!(e, egui::Event::WindowFocused(false)))
-        });
-        if stop || !focused {
-            self.stop();
+        let stop = ctx.input(stop_requested);
+        let shown = self.frame_shown.load(std::sync::atomic::Ordering::Acquire);
+        let mut pending_cancel = false;
+        match interrupt_action(stop, focused, shown) {
+            Interrupt::CancelPending if !demo && error.is_none() => {
+                self.session
+                    .as_ref()
+                    .unwrap()
+                    .cancel("等待画面已取消，请返回设备列表重新选择");
+                pending_cancel = true;
+            }
+            Interrupt::StopInput => self.stop(),
+            Interrupt::CancelPending | Interrupt::None => {
+                if stop || !focused {
+                    self.stop();
+                }
+            }
         }
+        let (count, error) = if pending_cancel {
+            self.input.stop();
+            self.frame = None;
+            self.frozen = false;
+            self.frame_shown = Default::default();
+            self.first = None;
+            let (epoch, _, count, error) = self.session.as_ref().unwrap().snapshot();
+            self.epoch = epoch;
+            (count, error)
+        } else {
+            (count, error)
+        };
         let mut take = false;
         let was_armed = self.input.armed();
         let mut leave = false;
-        let can_arm = self.frame_shown.load(std::sync::atomic::Ordering::Acquire)
-            && focused
-            && !stop
-            && !self.frozen
-            && error.is_none();
+        let settled = !self.session.as_ref().unwrap().stop_pending() && !prior_draining;
+        let can_arm = can_take_over(
+            self.frame_shown.load(std::sync::atomic::Ordering::Acquire),
+            focused,
+            stop,
+            self.frozen,
+            error.is_some(),
+            settled,
+        );
         ui.horizontal(|ui| {
             leave = ui.button("‹  设备").clicked();
             ui.strong(&self.title);
@@ -458,7 +534,7 @@ impl Desktop {
         }
         if let Some(error) = error {
             ui.colored_label(Color32::DARK_RED, error);
-            ui.label("连接已停止，请返回设备列表重试。");
+            ui.label("连接已停止，请检查手机是否残留触点，并返回设备列表重试。");
             return;
         }
         let Some(frame) = self.frame.clone() else {
@@ -708,6 +784,65 @@ impl eframe::App for Desktop {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
+}
+
+#[test]
+fn focus_loss_and_preview_state_gate_takeover() {
+    use egui::{Event, RawInput};
+    let ctx = egui::Context::default();
+    let mut stop = false;
+    let _ = ctx.run(RawInput::default(), |ctx| stop = ctx.input(stop_requested));
+    assert!(!stop);
+    let _ = ctx.run(
+        RawInput {
+            events: vec![Event::WindowFocused(false)],
+            ..Default::default()
+        },
+        |ctx| stop = ctx.input(stop_requested),
+    );
+    assert!(stop, "focus loss must stop input");
+    let _ = ctx.run(
+        RawInput {
+            events: vec![Event::WindowFocused(true)],
+            ..Default::default()
+        },
+        |ctx| stop = ctx.input(stop_requested),
+    );
+    assert!(!stop, "focus gain must not replay input");
+    for key in [egui::Key::Escape, egui::Key::F12] {
+        let _ = ctx.run(
+            RawInput {
+                events: vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }],
+                ..Default::default()
+            },
+            |ctx| stop = ctx.input(stop_requested),
+        );
+        assert!(stop, "{key:?} must stop input");
+    }
+    assert_eq!(interrupt_action(false, true, true), Interrupt::None);
+    assert_eq!(
+        interrupt_action(true, true, false),
+        Interrupt::CancelPending
+    );
+    assert_eq!(
+        interrupt_action(false, false, false),
+        Interrupt::CancelPending
+    );
+    assert_eq!(interrupt_action(true, true, true), Interrupt::StopInput);
+    assert_eq!(interrupt_action(false, false, true), Interrupt::StopInput);
+    assert!(can_take_over(true, true, false, false, false, true));
+    assert!(!can_take_over(false, true, false, false, false, true));
+    assert!(!can_take_over(true, false, false, false, false, true));
+    assert!(!can_take_over(true, true, true, false, false, true));
+    assert!(!can_take_over(true, true, false, true, false, true));
+    assert!(!can_take_over(true, true, false, false, true, true));
+    assert!(!can_take_over(true, true, false, false, false, false));
 }
 
 #[test]

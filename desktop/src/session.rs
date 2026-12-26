@@ -1,6 +1,6 @@
 use crate::{
     adb::{Device, Tunnel},
-    protocol::{Size, Touch},
+    protocol::{Action, Size, Touch},
     video::{self, Frame},
 };
 use eframe::egui::Context;
@@ -9,7 +9,7 @@ use std::{
     net::Shutdown,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, SyncSender},
         Arc, Mutex,
     },
@@ -28,6 +28,26 @@ struct Shared {
     latest: Mutex<Latest>,
     ctx: Context,
     cancel: AtomicBool,
+    done: AtomicBool,
+    stop_gen: AtomicU64,
+    stop_applied: AtomicU64,
+}
+#[derive(Clone, Copy)]
+struct Queued {
+    generation: u64,
+    epoch: u64,
+    touch: Touch,
+}
+pub struct SessionWatch {
+    state: Arc<Shared>,
+}
+impl SessionWatch {
+    /// True once old input releases are applied or the old session has fully ended.
+    pub fn finished(&self) -> bool {
+        self.state.done.load(Ordering::Acquire)
+            || self.state.stop_applied.load(Ordering::Acquire)
+                >= self.state.stop_gen.load(Ordering::Acquire)
+    }
 }
 impl Shared {
     fn canceled(&self) -> bool {
@@ -58,9 +78,38 @@ impl Shared {
     }
 }
 
+static ACTIVE: Mutex<usize> = Mutex::new(0);
+static ACTIVE_CV: std::sync::Condvar = std::sync::Condvar::new();
+struct ActiveGuard;
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        let mut count = ACTIVE.lock().unwrap();
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            ACTIVE_CV.notify_all();
+        }
+    }
+}
+/// Wait for detached session workers to finish cleanup (used after the window closes).
+pub fn wait_background(timeout: Duration) -> bool {
+    let start = Instant::now();
+    let mut count = ACTIVE.lock().unwrap();
+    while *count > 0 {
+        let Some(remaining) = timeout.checked_sub(start.elapsed()) else {
+            return false;
+        };
+        let (guard, timeout) = ACTIVE_CV.wait_timeout(count, remaining).unwrap();
+        count = guard;
+        if timeout.timed_out() {
+            return *count == 0;
+        }
+    }
+    true
+}
+
 pub struct Session {
     state: Arc<Shared>,
-    tx: Option<SyncSender<(u64, Touch)>>,
+    tx: Option<SyncSender<Queued>>,
     worker: Option<JoinHandle<()>>,
     pub demo: bool,
     pub start: Instant,
@@ -69,49 +118,70 @@ impl Session {
     pub fn start(ctx: Context, dir: PathBuf, device: Option<Device>) -> Self {
         let start = Instant::now();
         let demo = device.is_none();
-        let state = Arc::new(Shared {
-            ctx,
-            cancel: AtomicBool::new(false),
-            latest: Mutex::default(),
-        });
-        let shared = state.clone();
-        let (tx, rx) = mpsc::sync_channel::<(u64, Touch)>(64);
-        let worker = thread::spawn(move || {
-            let work = || -> io::Result<()> {
-                if let Some(device) = device {
-                    let (_guard, video, control) =
-                        Tunnel::open(&dir, &device, || shared.canceled())?;
-                    pump(&shared, &dir, video, control, rx)?;
-                } else {
-                    let bytes = std::fs::read(dir.join("demo.twv"))?;
-                    while !shared.canceled() {
-                        let t = Instant::now();
-                        let result = video::stream(&mut &bytes[..], &dir, |_, frame| {
-                            if let Some(frame) = frame {
-                                thread::sleep(
-                                    Duration::from_micros(frame.pts)
-                                        .saturating_sub(t.elapsed())
-                                        .min(Duration::from_millis(100)),
-                                );
-                                return shared.publish(Some(frame));
-                            }
-                            !shared.canceled()
-                        });
-                        if let Err(e) = result {
-                            if e.kind() != io::ErrorKind::UnexpectedEof {
-                                return Err(e);
-                            }
+        Self::launch(ctx, start, demo, move |shared, rx| {
+            if let Some(device) = device {
+                let (guard, video, control) = Tunnel::open(&dir, &device, || shared.canceled())?;
+                let result = pump(shared, &dir, video, control, rx);
+                drop(guard);
+                result
+            } else {
+                let _ = rx;
+                let bytes = std::fs::read(dir.join("demo.twv"))?;
+                while !shared.canceled() {
+                    let t = Instant::now();
+                    let result = video::stream(&mut &bytes[..], &dir, |_, frame| {
+                        if let Some(frame) = frame {
+                            thread::sleep(
+                                Duration::from_micros(frame.pts)
+                                    .saturating_sub(t.elapsed())
+                                    .min(Duration::from_millis(100)),
+                            );
+                            return shared.publish(Some(frame));
                         }
-                        if shared.latest.lock().unwrap().count == 0 && !shared.canceled() {
-                            return Err(io::Error::other("演示流没有画面"));
+                        !shared.canceled()
+                    });
+                    if let Err(e) = result {
+                        if e.kind() != io::ErrorKind::UnexpectedEof {
+                            return Err(e);
                         }
+                    }
+                    if shared.latest.lock().unwrap().count == 0 && !shared.canceled() {
+                        return Err(io::Error::other("演示流没有画面"));
                     }
                 }
                 Ok(())
-            };
-            if let Err(e) = work() {
-                shared.fail(e.to_string());
             }
+        })
+    }
+    fn launch(
+        ctx: Context,
+        start: Instant,
+        demo: bool,
+        work: impl FnOnce(&Arc<Shared>, mpsc::Receiver<Queued>) -> io::Result<()> + Send + 'static,
+    ) -> Self {
+        let mut active = ACTIVE.lock().unwrap();
+        *active += 1;
+        drop(active);
+        let (tx, rx) = mpsc::sync_channel::<Queued>(64);
+        let state = Arc::new(Shared {
+            ctx,
+            cancel: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            stop_gen: AtomicU64::new(0),
+            stop_applied: AtomicU64::new(0),
+            latest: Mutex::default(),
+        });
+        let shared = state.clone();
+        let worker = thread::spawn(move || {
+            let _active = ActiveGuard;
+            let result = work(&shared, rx);
+            if let Err(e) = result {
+                if !shared.canceled() {
+                    shared.fail(e.to_string());
+                }
+            }
+            shared.done.store(true, Ordering::Release);
+            shared.ctx.request_repaint();
         });
         Self {
             state,
@@ -122,32 +192,66 @@ impl Session {
         }
     }
     pub fn invalidate(&self) {
-        self.state
-            .fail("视频会话已改变，输入已停止，请重新选机并检查触点".into());
+        self.cancel("视频会话已改变，输入已停止，请重新选机并检查触点");
+    }
+    pub fn cancel(&self, reason: &str) {
+        self.state.fail(reason.to_owned());
     }
     pub fn snapshot(&self) -> (u64, Option<Arc<Frame>>, u64, Option<String>) {
         let s = self.state.latest.lock().unwrap();
         (s.epoch, s.frame.clone(), s.count, s.error.clone())
     }
+    pub fn watch(&self) -> SessionWatch {
+        SessionWatch {
+            state: self.state.clone(),
+        }
+    }
     pub fn send(&self, epoch: u64, t: Touch) {
         if self.demo || self.state.canceled() {
             return;
         }
-        if self.tx.as_ref().unwrap().try_send((epoch, t)).is_err() {
+        let generation = self.state.stop_gen.load(Ordering::Acquire);
+        if self
+            .tx
+            .as_ref()
+            .unwrap()
+            .try_send(Queued {
+                generation,
+                epoch,
+                touch: t,
+            })
+            .is_err()
+        {
             self.state.fail("输入积压，连接已停止，请检查手机".into());
         }
+    }
+    /// Stop delivering queued touches and release only contacts actually written.
+    pub fn stop(&self) {
+        if self.demo || self.state.canceled() {
+            return;
+        }
+        self.state.stop_gen.fetch_add(1, Ordering::AcqRel);
+        self.state.ctx.request_repaint();
+    }
+    pub fn stop_pending(&self) -> bool {
+        self.state.stop_applied.load(Ordering::Acquire)
+            < self.state.stop_gen.load(Ordering::Acquire)
     }
 }
 impl Drop for Session {
     fn drop(&mut self) {
-        // Closing the sender drains already queued releases before closing the sockets.
+        // Closing the sender stops new input. Pending connections and demos cancel
+        // immediately; a live session releases only contacts that were actually
+        // written, then cleans up on the worker thread so the UI never waits for ADB
+        // or sockets. Queued touches that were never sent are discarded by generation.
         self.tx.take();
-        if self.demo || self.state.latest.lock().unwrap().count == 0 {
+        let count = self.state.latest.lock().unwrap().count;
+        if self.demo || count == 0 {
             self.state.cancel.store(true, Ordering::Release);
+        } else if !self.state.canceled() {
+            self.state.stop_gen.fetch_add(1, Ordering::AcqRel);
         }
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        self.worker.take();
     }
 }
 
@@ -173,15 +277,106 @@ impl Read for Interruptible<'_> {
     }
 }
 
+fn write_touch(
+    out: &mut impl Write,
+    touch: Touch,
+    active: &mut Vec<(u64, Touch)>,
+) -> io::Result<()> {
+    out.write_all(&touch.wire())?;
+    match touch.action {
+        Action::Down | Action::Move => {
+            if let Some(entry) = active.iter_mut().find(|(id, _)| *id == touch.id) {
+                entry.1 = touch;
+            } else {
+                active.push((touch.id, touch));
+            }
+        }
+        Action::Up => {
+            if let Some(index) = active.iter().position(|(id, _)| *id == touch.id) {
+                active.remove(index);
+            }
+        }
+    }
+    Ok(())
+}
+fn flush_stop(
+    out: &mut impl Write,
+    shared: &Shared,
+    handled_gen: &mut u64,
+    active: &mut Vec<(u64, Touch)>,
+) -> io::Result<()> {
+    let target = shared.stop_gen.load(Ordering::Acquire);
+    if target == *handled_gen {
+        return Ok(());
+    }
+    for (_, last) in active.iter() {
+        let up = Touch {
+            action: Action::Up,
+            ..*last
+        };
+        out.write_all(&up.wire())?;
+    }
+    active.clear();
+    *handled_gen = target;
+    shared.stop_applied.fetch_max(target, Ordering::Release);
+    shared.ctx.request_repaint();
+    Ok(())
+}
+fn pump_loop(
+    shared: &Shared,
+    rx: &mpsc::Receiver<Queued>,
+    out: &mut impl Write,
+    waiting: Instant,
+    first_frame_timeout: Duration,
+) -> io::Result<()> {
+    let mut handled_gen = 0u64;
+    let mut active = Vec::new();
+    let mut closed = false;
+    while !shared.canceled() {
+        if flush_stop(out, shared, &mut handled_gen, &mut active).is_err() {
+            shared.fail("触摸发送失败，请检查手机".into());
+            return Ok(());
+        }
+        if closed {
+            break;
+        }
+        if waiting.elapsed() > first_frame_timeout && shared.latest.lock().unwrap().count == 0 {
+            shared.fail("等待首帧超时".into());
+            break;
+        }
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(message) => {
+                if shared.canceled() {
+                    break;
+                }
+                if message.generation != handled_gen {
+                    continue;
+                }
+                if shared.latest.lock().unwrap().epoch != message.epoch {
+                    shared.fail("视频会话已改变，请重新选择设备".into());
+                    break;
+                }
+                if write_touch(out, message.touch, &mut active).is_err() {
+                    shared.fail("触摸发送失败，请检查手机".into());
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => closed = true,
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+        }
+    }
+    Ok(())
+}
+
 fn pump(
     shared: &Arc<Shared>,
     dir: &std::path::Path,
     mut video: std::net::TcpStream,
     mut control: std::net::TcpStream,
-    rx: mpsc::Receiver<(u64, Touch)>,
+    rx: mpsc::Receiver<Queued>,
 ) -> io::Result<()> {
     let dir = dir.to_owned();
-    let interval = Some(Duration::from_millis(150));
+    let interval = Some(Duration::from_millis(50));
     video.set_read_timeout(interval)?;
     control.set_read_timeout(interval)?;
     let wake = video.try_clone()?;
@@ -206,29 +401,7 @@ fn pump(
         }
     });
     let waiting = Instant::now();
-    while !shared.canceled() {
-        if waiting.elapsed() > Duration::from_secs(10) && shared.latest.lock().unwrap().count == 0 {
-            shared.fail("等待首帧超时".into());
-            break;
-        }
-        match rx.recv_timeout(Duration::from_millis(30)) {
-            Ok((epoch, t)) => {
-                if shared.canceled() {
-                    break;
-                }
-                if shared.latest.lock().unwrap().epoch != epoch {
-                    shared.fail("视频会话已改变，请重新选择设备".into());
-                    break;
-                }
-                if control.write_all(&t.wire()).is_err() {
-                    shared.fail("触摸发送失败，请检查手机".into());
-                    break;
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => (),
-        }
-    }
+    pump_loop(shared, &rx, &mut control, waiting, Duration::from_secs(10))?;
     shared.cancel.store(true, Ordering::Release);
     let _ = wake.shutdown(Shutdown::Both);
     let _ = control.shutdown(Shutdown::Both);
@@ -279,6 +452,690 @@ mod tests {
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         (listener.accept().unwrap().0, peer)
     }
+    fn wait_done(state: &Arc<Shared>) -> Duration {
+        let start = Instant::now();
+        while !state.done.load(Ordering::Acquire) {
+            assert!(start.elapsed() < Duration::from_secs(2), "cleanup stuck");
+            thread::sleep(Duration::from_millis(2));
+        }
+        start.elapsed()
+    }
+    #[test]
+    fn drop_returns_without_waiting_for_pending_cleanup() {
+        let session = Session::launch(Context::default(), Instant::now(), false, |state, _| {
+            while !state.canceled() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            thread::sleep(Duration::from_millis(150));
+            Ok(())
+        });
+        let state = session.state.clone();
+        let returned = Instant::now();
+        drop(session);
+        let returned = returned.elapsed();
+        assert!(
+            returned < Duration::from_millis(60),
+            "drop blocked for {returned:?}"
+        );
+        let cleanup = wait_done(&state);
+        assert!(cleanup >= Duration::from_millis(140));
+        eprintln!(
+            "pending_drop_us={} pending_cleanup_us={}",
+            returned.as_micros(),
+            cleanup.as_micros()
+        );
+    }
+    fn fake_frame() -> Frame {
+        Frame {
+            size: [2, 2],
+            pts: 0,
+            planes: [vec![16; 4], vec![128], vec![128]],
+        }
+    }
+    fn touch(id: u64, action: crate::protocol::Action) -> Touch {
+        Touch {
+            id,
+            action,
+            xy: [3, 4],
+            size: [2, 2],
+        }
+    }
+    fn test_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/m0-win64")
+    }
+    struct GateState {
+        bytes: Vec<u8>,
+        blocked: bool,
+        release: bool,
+    }
+    struct GatedWriter {
+        gate: Arc<(Mutex<GateState>, std::sync::Condvar)>,
+    }
+    impl std::io::Write for GatedWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let (lock, cv) = &*self.gate;
+            let mut state = lock.lock().unwrap();
+            if state.bytes.len() >= 32 && !state.release {
+                state.blocked = true;
+                cv.notify_all();
+                while !state.release {
+                    state = cv.wait(state).unwrap();
+                }
+            }
+            state.bytes.extend_from_slice(buf);
+            cv.notify_all();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    fn wait_gate(
+        gate: &Arc<(Mutex<GateState>, std::sync::Condvar)>,
+        mut ready: impl FnMut(&GateState) -> bool,
+    ) {
+        let (lock, cv) = &**gate;
+        let start = Instant::now();
+        let mut state = lock.lock().unwrap();
+        while !ready(&state) {
+            let Some(remaining) = Duration::from_secs(2).checked_sub(start.elapsed()) else {
+                panic!("gate wait timed out");
+            };
+            let (next, result) = cv.wait_timeout(state, remaining).unwrap();
+            state = next;
+            assert!(!result.timed_out(), "gate wait timed out");
+        }
+    }
+    #[test]
+    fn blocked_sender_stop_releases_only_actually_sent_contacts() {
+        use crate::protocol::Action::*;
+        let shared = Arc::new(Shared {
+            ctx: Context::default(),
+            latest: Mutex::default(),
+            cancel: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            stop_gen: AtomicU64::new(0),
+            stop_applied: AtomicU64::new(0),
+        });
+        shared.latest.lock().unwrap().count = 1;
+        let (tx, rx) = mpsc::sync_channel::<Queued>(8);
+        let gate = Arc::new((
+            Mutex::new(GateState {
+                bytes: Vec::new(),
+                blocked: false,
+                release: false,
+            }),
+            std::sync::Condvar::new(),
+        ));
+        let down = touch(1, Down);
+        let moving = Touch {
+            action: Move,
+            xy: [9, 8],
+            ..down
+        };
+        let pending = touch(2, Down);
+        let applied = thread::scope(|scope| {
+            let mut writer = GatedWriter { gate: gate.clone() };
+            let shared_ref = &shared;
+            let handle = scope.spawn(move || {
+                pump_loop(
+                    shared_ref,
+                    &rx,
+                    &mut writer,
+                    Instant::now(),
+                    Duration::from_secs(10),
+                )
+            });
+            tx.send(Queued {
+                generation: 0,
+                epoch: 0,
+                touch: down,
+            })
+            .unwrap();
+            wait_gate(&gate, |state| state.bytes.len() >= 32);
+            tx.send(Queued {
+                generation: 0,
+                epoch: 0,
+                touch: moving,
+            })
+            .unwrap();
+            wait_gate(&gate, |state| state.blocked);
+            // Queued while the sender is blocked; never delivered because stop wins.
+            tx.send(Queued {
+                generation: 0,
+                epoch: 0,
+                touch: pending,
+            })
+            .unwrap();
+            shared.stop_gen.fetch_add(1, Ordering::AcqRel);
+            drop(tx);
+            {
+                let (lock, cv) = &*gate;
+                let mut state = lock.lock().unwrap();
+                state.release = true;
+                cv.notify_all();
+            }
+            handle.join().unwrap().unwrap();
+            shared.stop_applied.load(Ordering::Acquire)
+        });
+        assert_eq!(applied, 1);
+        let bytes = gate.0.lock().unwrap().bytes.clone();
+        assert_eq!(bytes.len(), 96, "newest queued touch must not be sent");
+        assert_eq!(&bytes[..32], &down.wire());
+        assert_eq!(&bytes[32..64], &moving.wire());
+        let expected_up = Touch {
+            action: Up,
+            ..moving
+        };
+        assert_eq!(&bytes[64..], &expected_up.wire());
+        eprintln!(
+            "blocked_stop_sent_bytes={} released_contacts=1",
+            bytes.len()
+        );
+    }
+    #[test]
+    fn normal_stop_releases_active_once_without_blocking_drop() {
+        use crate::protocol::Action::*;
+        let (video, _video_source) = sockets();
+        let (control, mut receiver) = sockets();
+        let dir = test_dir();
+        let session = Session::launch(
+            Context::default(),
+            Instant::now(),
+            false,
+            move |shared, rx| {
+                assert!(shared.publish(Some(fake_frame())));
+                pump(shared, &dir, video, control, rx)
+            },
+        );
+        let state = session.state.clone();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while state.latest.lock().unwrap().count == 0 {
+            assert!(Instant::now() < deadline, "first frame not published");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let down = touch(1, Down);
+        session.send(0, down);
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut got = [0u8; 32];
+        receiver.read_exact(&mut got).unwrap();
+        assert_eq!(got, down.wire());
+        let stop_start = Instant::now();
+        session.stop();
+        let mut up = [0u8; 32];
+        receiver.read_exact(&mut up).unwrap();
+        let expected_up = Touch { action: Up, ..down };
+        assert_eq!(up, expected_up.wire());
+        let release = stop_start.elapsed();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while session.stop_pending() {
+            assert!(Instant::now() < deadline, "stop did not settle");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let returned = Instant::now();
+        drop(session);
+        let drop_time = returned.elapsed();
+        assert!(drop_time < Duration::from_millis(60));
+        let mut eof = [0u8; 1];
+        assert_eq!(
+            receiver.read(&mut eof).unwrap(),
+            0,
+            "duplicate release or channel left open"
+        );
+        let done_tail = wait_done(&state);
+        let stop_to_done = stop_start.elapsed();
+        eprintln!(
+            "normal_stop_release_us={} normal_stop_drop_us={} stop_to_done_us={} done_tail_us={}",
+            release.as_micros(),
+            drop_time.as_micros(),
+            stop_to_done.as_micros(),
+            done_tail.as_micros()
+        );
+    }
+    #[test]
+    fn first_frame_cancel_rejects_late_frame_and_queued_touch() {
+        use crate::protocol::Action::Down;
+        let (video, _video_source) = sockets();
+        let (control, mut receiver) = sockets();
+        let dir = test_dir();
+        let late_ok = Arc::new(AtomicBool::new(false));
+        let late_flag = late_ok.clone();
+        let saw_cancel = Arc::new(AtomicBool::new(false));
+        let saw_flag = saw_cancel.clone();
+        let (late_tx, late_rx) = mpsc::channel();
+        let session = Session::launch(
+            Context::default(),
+            Instant::now(),
+            false,
+            move |shared, rx| {
+                // Simulate a delayed connection result that arrives only after cancel.
+                let _ = late_rx.recv_timeout(Duration::from_secs(2));
+                saw_flag.store(shared.canceled(), Ordering::Release);
+                if shared.publish(Some(fake_frame())) {
+                    late_flag.store(true, Ordering::Release);
+                }
+                pump(shared, &dir, video, control, rx)
+            },
+        );
+        let state = session.state.clone();
+        session.send(0, touch(1, Down));
+        let returned = Instant::now();
+        drop(session);
+        let drop_ms = returned.elapsed();
+        assert!(
+            drop_ms < Duration::from_millis(60),
+            "drop blocked {drop_ms:?}"
+        );
+        late_tx.send(()).unwrap();
+        let cleanup_ms = wait_done(&state);
+        assert!(
+            saw_cancel.load(Ordering::Acquire),
+            "drop did not cancel pending work"
+        );
+        assert!(
+            !late_ok.load(Ordering::Acquire),
+            "late frame accepted after cancel"
+        );
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut buf = [0u8; 64];
+        assert_eq!(
+            receiver.read(&mut buf).unwrap(),
+            0,
+            "queued touch sent after cancel"
+        );
+        let snapshot = state.latest.lock().unwrap();
+        assert!(snapshot.frame.is_none());
+        eprintln!(
+            "first_frame_cancel_drop_us={} late_reject_cleanup_us={}",
+            drop_ms.as_micros(),
+            cleanup_ms.as_micros()
+        );
+    }
+    #[test]
+    fn cancel_while_waiting_rejects_late_preview_and_sends_nothing() {
+        use crate::protocol::Action::Down;
+        let (video, _video_source) = sockets();
+        let (control, mut receiver) = sockets();
+        let dir = test_dir();
+        let late_ok = Arc::new(AtomicBool::new(false));
+        let late_flag = late_ok.clone();
+        let saw_cancel = Arc::new(AtomicBool::new(false));
+        let saw_flag = saw_cancel.clone();
+        let (late_tx, late_rx) = mpsc::channel();
+        let session = Session::launch(
+            Context::default(),
+            Instant::now(),
+            false,
+            move |shared, rx| {
+                let _ = late_rx.recv_timeout(Duration::from_secs(2));
+                saw_flag.store(shared.canceled(), Ordering::Release);
+                if shared.publish(Some(fake_frame())) {
+                    late_flag.store(true, Ordering::Release);
+                }
+                pump(shared, &dir, video, control, rx)
+            },
+        );
+        let state = session.state.clone();
+        session.send(0, touch(1, Down));
+        let cancel_start = Instant::now();
+        session.cancel("等待画面已取消，请返回设备列表重新选择");
+        let cancel_sync = cancel_start.elapsed();
+        {
+            assert!(state.canceled());
+            let snapshot = state.latest.lock().unwrap();
+            assert!(snapshot.frame.is_none());
+            assert!(snapshot
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("等待画面已取消")));
+        }
+        let returned = Instant::now();
+        drop(session);
+        let drop_time = returned.elapsed();
+        assert!(drop_time < Duration::from_millis(60));
+        late_tx.send(()).unwrap();
+        let cleanup_tail = wait_done(&state);
+        let cancel_to_done = cancel_start.elapsed();
+        assert!(saw_cancel.load(Ordering::Acquire));
+        assert!(!late_ok.load(Ordering::Acquire), "late preview restored");
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut buf = [0u8; 64];
+        assert_eq!(receiver.read(&mut buf).unwrap(), 0);
+        eprintln!(
+            "pending_cancel_sync_us={} drop_us={} cleanup_tail_us={} cancel_to_done_us={}",
+            cancel_sync.as_micros(),
+            drop_time.as_micros(),
+            cleanup_tail.as_micros(),
+            cancel_to_done.as_micros()
+        );
+    }
+    #[test]
+    fn disconnect_while_held_stops_sending_and_reconnect_stays_preview() {
+        use crate::protocol::Action::*;
+        let dir = test_dir();
+        let (video1, _video_source1) = sockets();
+        let (control1, mut peer1) = sockets();
+        let dir1 = dir.clone();
+        let session1 = Session::launch(
+            Context::default(),
+            Instant::now(),
+            false,
+            move |shared, rx| {
+                assert!(shared.publish(Some(fake_frame())));
+                pump(shared, &dir1, video1, control1, rx)
+            },
+        );
+        let old_state = session1.state.clone();
+        let down = touch(7, Down);
+        session1.send(0, down);
+        peer1
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut got = [0u8; 32];
+        peer1.read_exact(&mut got).unwrap();
+        assert_eq!(got, down.wire());
+        let unplug = Instant::now();
+        peer1.shutdown(Shutdown::Both).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !old_state.canceled() {
+            assert!(Instant::now() < deadline, "disconnect not detected");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let detected_ms = unplug.elapsed();
+        {
+            let snapshot = old_state.latest.lock().unwrap();
+            assert!(snapshot.frame.is_none());
+            assert!(snapshot.error.is_some());
+        }
+        // A local stop after loss must not send or let old callbacks revive the session.
+        session1.send(0, touch(7, Up));
+        assert!(!old_state.publish(Some(fake_frame())));
+        let returned = Instant::now();
+        drop(session1);
+        let old_drop_ms = returned.elapsed();
+        assert!(old_drop_ms < Duration::from_millis(60));
+        let old_cleanup_ms = wait_done(&old_state);
+
+        // Reconnect: fresh session shows the first frame but receives zero control by default.
+        let (video2, _video_source2) = sockets();
+        let (control2, mut peer2) = sockets();
+        let dir2 = dir.clone();
+        let session2 = Session::launch(
+            Context::default(),
+            Instant::now(),
+            false,
+            move |shared, rx| {
+                assert!(shared.publish(Some(fake_frame())));
+                pump(shared, &dir2, video2, control2, rx)
+            },
+        );
+        let new_state = session2.state.clone();
+        peer2
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        let mut buf = [0u8; 32];
+        let received = match peer2.read(&mut buf) {
+            Ok(n) => n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                0
+            }
+            Err(e) => panic!("reconnect read failed: {e}"),
+        };
+        assert_eq!(received, 0, "reconnect replayed old input");
+        {
+            let (epoch, frame, count, error) = session2.snapshot();
+            assert_eq!(epoch, 0);
+            assert!(frame.is_some());
+            assert_eq!(count, 1);
+            assert!(error.is_none());
+        }
+        assert!(!old_state.publish(Some(fake_frame())));
+        assert_eq!(session2.snapshot().2, 1);
+        let fresh = touch(2, Down);
+        session2.send(0, fresh);
+        peer2
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut got2 = [0u8; 32];
+        peer2.read_exact(&mut got2).unwrap();
+        assert_eq!(got2, fresh.wire());
+        let returned = Instant::now();
+        drop(session2);
+        let recon_drop_ms = returned.elapsed();
+        assert!(recon_drop_ms < Duration::from_millis(60));
+        let recon_cleanup_ms = wait_done(&new_state);
+        eprintln!(
+            "disconnect_detect_us={} old_drop_us={} old_cleanup_us={} reconnect_preview_wait_ms=150 recon_drop_us={} recon_cleanup_us={}",
+            detected_ms.as_micros(),
+            old_drop_ms.as_micros(),
+            old_cleanup_ms.as_micros(),
+            recon_drop_ms.as_micros(),
+            recon_cleanup_ms.as_micros()
+        );
+    }
+    #[test]
+    fn switch_device_releases_sent_contacts_and_never_replays_to_new_peer() {
+        use crate::protocol::Action::*;
+        let dir = test_dir();
+        let (video1, _video_source1) = sockets();
+        let (control1, mut old_peer) = sockets();
+        let dir1 = dir.clone();
+        let old = Session::launch(
+            Context::default(),
+            Instant::now(),
+            false,
+            move |shared, rx| {
+                assert!(shared.publish(Some(fake_frame())));
+                pump(shared, &dir1, video1, control1, rx)
+            },
+        );
+        let old_state = old.state.clone();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while old_state.latest.lock().unwrap().count == 0 {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        }
+        let down = touch(3, Down);
+        old.send(0, down);
+        old_peer
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut first = [0u8; 32];
+        old_peer.read_exact(&mut first).unwrap();
+        assert_eq!(first, down.wire());
+        let old_stop = Instant::now();
+        old.stop();
+        let returned = Instant::now();
+        drop(old);
+        let old_drop = returned.elapsed();
+        assert!(old_drop < Duration::from_millis(60));
+        let mut released = [0u8; 32];
+        old_peer.read_exact(&mut released).unwrap();
+        let expected_up = Touch { action: Up, ..down };
+        assert_eq!(released, expected_up.wire());
+        let mut eof = [0u8; 1];
+        assert_eq!(
+            old_peer.read(&mut eof).unwrap(),
+            0,
+            "old channel still open"
+        );
+        let old_cleanup_tail = wait_done(&old_state);
+        let old_total = old_stop.elapsed();
+
+        let (video2, _video_source2) = sockets();
+        let (control2, mut new_peer) = sockets();
+        let dir2 = dir.clone();
+        let new = Session::launch(
+            Context::default(),
+            Instant::now(),
+            false,
+            move |shared, rx| {
+                assert!(shared.publish(Some(fake_frame())));
+                pump(shared, &dir2, video2, control2, rx)
+            },
+        );
+        let new_state = new.state.clone();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while new_state.latest.lock().unwrap().count == 0 {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        }
+        new_peer
+            .set_read_timeout(Some(Duration::from_millis(120)))
+            .unwrap();
+        let mut buf = [0u8; 32];
+        let received = match new_peer.read(&mut buf) {
+            Ok(n) => n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                0
+            }
+            Err(e) => panic!("new peer read failed: {e}"),
+        };
+        assert_eq!(received, 0, "old queue replayed to new device");
+        assert!(
+            !old_state.publish(Some(fake_frame())),
+            "old callback still accepted"
+        );
+        {
+            let (epoch, frame, count, error) = new.snapshot();
+            assert_eq!(epoch, 0);
+            assert!(frame.is_some());
+            assert_eq!(count, 1);
+            assert!(error.is_none());
+        }
+        let new_drop_start = Instant::now();
+        drop(new);
+        let new_drop = new_drop_start.elapsed();
+        let new_cleanup_tail = wait_done(&new_state);
+        let new_total = new_drop_start.elapsed();
+        eprintln!(
+            "switch_old_drop_us={} old_total_us={} old_cleanup_tail_us={} new_drop_us={} new_total_us={} new_cleanup_tail_us={}",
+            old_drop.as_micros(),
+            old_total.as_micros(),
+            old_cleanup_tail.as_micros(),
+            new_drop.as_micros(),
+            new_total.as_micros(),
+            new_cleanup_tail.as_micros()
+        );
+    }
+    #[test]
+    fn session_watch_stays_pending_until_background_stop_ends() {
+        let session = Session::launch(Context::default(), Instant::now(), false, |shared, rx| {
+            assert!(shared.publish(Some(fake_frame())));
+            while rx.recv().is_ok() {}
+            thread::sleep(Duration::from_millis(150));
+            Ok(())
+        });
+        let state = session.state.clone();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while state.latest.lock().unwrap().count == 0 {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        }
+        let watch = session.watch();
+        let returned = Instant::now();
+        drop(session);
+        let drop_time = returned.elapsed();
+        assert!(drop_time < Duration::from_millis(60));
+        assert!(!watch.finished(), "old session still stopping");
+        let done_tail = wait_done(&state);
+        assert!(watch.finished());
+        eprintln!(
+            "watch_drop_us={} watch_done_tail_us={}",
+            drop_time.as_micros(),
+            done_tail.as_micros()
+        );
+    }
+    #[test]
+    fn stale_epoch_touch_is_rejected_without_writing() {
+        use crate::protocol::Action::Down;
+        let (video, _video_source) = sockets();
+        let (control, mut receiver) = sockets();
+        let dir = test_dir();
+        let session = Session::launch(
+            Context::default(),
+            Instant::now(),
+            false,
+            move |shared, rx| {
+                assert!(shared.publish(Some(fake_frame())));
+                assert!(shared.publish(None));
+                pump(shared, &dir, video, control, rx)
+            },
+        );
+        let state = session.state.clone();
+        session.send(0, touch(1, Down));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !state.canceled() {
+            assert!(Instant::now() < deadline, "stale epoch not rejected");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let error = state.latest.lock().unwrap().error.clone().unwrap();
+        assert!(error.contains("视频会话已改变"), "{error}");
+        receiver
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        let mut buf = [0u8; 32];
+        let received = match receiver.read(&mut buf) {
+            Ok(n) => n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                0
+            }
+            Err(e) => panic!("stale touch read failed: {e}"),
+        };
+        assert_eq!(received, 0);
+        drop(session);
+        let cleanup_ms = wait_done(&state);
+        eprintln!("stale_epoch_cleanup_us={}", cleanup_ms.as_micros());
+    }
+    #[test]
+    fn repeated_enter_exit_cleanup_stays_off_ui_thread() {
+        let mut max_drop = Duration::ZERO;
+        let mut cleanup_total = Duration::ZERO;
+        for _ in 0..20 {
+            let session =
+                Session::launch(Context::default(), Instant::now(), false, |shared, _| {
+                    while !shared.canceled() {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                    Ok(())
+                });
+            let state = session.state.clone();
+            let returned = Instant::now();
+            drop(session);
+            let drop_ms = returned.elapsed();
+            max_drop = max_drop.max(drop_ms);
+            let cleanup = wait_done(&state);
+            cleanup_total += cleanup;
+            assert!(drop_ms < Duration::from_millis(60), "drop {drop_ms:?}");
+        }
+        eprintln!(
+            "reenter_20_max_drop_us={} reenter_20_avg_cleanup_us={}",
+            max_drop.as_micros(),
+            cleanup_total.as_micros() / 20
+        );
+    }
     #[test]
     #[ignore = "requires the staged FFmpeg libraries and demo.twv"]
     fn loopback_video_and_touch() {
@@ -294,11 +1151,14 @@ mod tests {
         let clip = std::fs::read(dir.join("demo.twv")).unwrap();
         let (video, mut source) = sockets();
         let (control, mut receiver) = sockets();
-        let (tx, rx) = mpsc::sync_channel(64);
+        let (tx, rx) = mpsc::sync_channel::<Queued>(64);
         let state = Arc::new(Shared {
             ctx: Context::default(),
             latest: Mutex::default(),
             cancel: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            stop_gen: AtomicU64::new(0),
+            stop_applied: AtomicU64::new(0),
         });
         let shared = state.clone();
         let worker = thread::spawn(move || pump(&shared, &dir, video, control, rx).unwrap());
@@ -317,7 +1177,12 @@ mod tests {
         let mut input = Input::default();
         let size = [960, 432];
         for t in input.change(Q, true, size, &DEFAULTS) {
-            tx.send((1, t)).unwrap();
+            tx.send(Queued {
+                generation: 0,
+                epoch: 1,
+                touch: t,
+            })
+            .unwrap();
         }
         receiver.set_nonblocking(true).unwrap();
         assert_eq!(
@@ -334,7 +1199,12 @@ mod tests {
             (Right, false),
         ] {
             for t in input.change(key, down, size, &DEFAULTS) {
-                tx.send((1, t)).unwrap();
+                tx.send(Queued {
+                    generation: 0,
+                    epoch: 1,
+                    touch: t,
+                })
+                .unwrap();
             }
         }
         if disconnect {
@@ -352,14 +1222,25 @@ mod tests {
             let releases = input.stop();
             assert_eq!(releases.len(), 2);
             assert!(!input.armed());
-            assert!(tx.send((1, releases[0])).is_err());
+            assert!(tx
+                .send(Queued {
+                    generation: 0,
+                    epoch: 1,
+                    touch: releases[0]
+                })
+                .is_err());
             input.arm([Left, Q].into());
             assert!(input.change(Q, true, size, &DEFAULTS).is_empty());
             assert!(input.stop().is_empty());
             return;
         }
         for t in input.stop() {
-            tx.send((1, t)).unwrap();
+            tx.send(Queued {
+                generation: 0,
+                epoch: 1,
+                touch: t,
+            })
+            .unwrap();
         }
         let closing = Instant::now();
         drop(tx);
