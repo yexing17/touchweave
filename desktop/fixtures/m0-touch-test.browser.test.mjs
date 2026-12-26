@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -21,8 +20,11 @@ const browserCandidates = [
 ].filter(Boolean);
 const browser = browserCandidates.find((p) => fs.existsSync(p));
 if (!browser) {
-  console.log("browser layout test skipped: no Chromium browser found");
-  process.exit(0);
+  console.error(
+    "SKIP: browser layout/event verification not run: no Chromium browser found " +
+      "(set CHROME_PATH or install Chrome/Edge); this is not a pass.",
+  );
+  process.exit(2);
 }
 
 class CDP {
@@ -89,7 +91,9 @@ class CDP {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function launch() {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "tw-m0-fixture-"));
+  const tmpBase = process.env.TW_FIXTURE_TMP || path.resolve(here, "..", "target");
+  fs.mkdirSync(tmpBase, { recursive: true });
+  const profile = fs.mkdtempSync(path.join(tmpBase, "fixture-browser-"));
   const args = [
     "--headless=new",
     "--disable-gpu",
