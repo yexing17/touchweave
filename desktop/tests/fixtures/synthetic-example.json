@@ -1,0 +1,1891 @@
+{
+  "schema": "touchweave.perf.v1",
+  "synthetic": true,
+  "environment": {
+    "machine": "synthetic-example-fixture",
+    "os": "Windows 10 x64",
+    "display_hz": 60,
+    "notes": "Synthetic fixture only; never acceptance evidence."
+  },
+  "samples": [
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 400.0,
+      "sample_id": "new-cold-00"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 500.0,
+      "sample_id": "old-cold-00"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 401.0,
+      "sample_id": "new-cold-01"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 501.0,
+      "sample_id": "old-cold-01"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 402.0,
+      "sample_id": "new-cold-02"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 502.0,
+      "sample_id": "old-cold-02"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 403.0,
+      "sample_id": "new-cold-03"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 503.0,
+      "sample_id": "old-cold-03"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 404.0,
+      "sample_id": "new-cold-04"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 504.0,
+      "sample_id": "old-cold-04"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 405.0,
+      "sample_id": "new-cold-05"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 505.0,
+      "sample_id": "old-cold-05"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 406.0,
+      "sample_id": "new-cold-06"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 506.0,
+      "sample_id": "old-cold-06"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 407.0,
+      "sample_id": "new-cold-07"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 507.0,
+      "sample_id": "old-cold-07"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 408.0,
+      "sample_id": "new-cold-08"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 508.0,
+      "sample_id": "old-cold-08"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 409.0,
+      "sample_id": "new-cold-09"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 509.0,
+      "sample_id": "old-cold-09"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 410.0,
+      "sample_id": "new-cold-10"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 510.0,
+      "sample_id": "old-cold-10"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 411.0,
+      "sample_id": "new-cold-11"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 511.0,
+      "sample_id": "old-cold-11"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 412.0,
+      "sample_id": "new-cold-12"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 512.0,
+      "sample_id": "old-cold-12"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 413.0,
+      "sample_id": "new-cold-13"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 513.0,
+      "sample_id": "old-cold-13"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 414.0,
+      "sample_id": "new-cold-14"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 514.0,
+      "sample_id": "old-cold-14"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 415.0,
+      "sample_id": "new-cold-15"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 515.0,
+      "sample_id": "old-cold-15"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 416.0,
+      "sample_id": "new-cold-16"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 516.0,
+      "sample_id": "old-cold-16"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 417.0,
+      "sample_id": "new-cold-17"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 517.0,
+      "sample_id": "old-cold-17"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 418.0,
+      "sample_id": "new-cold-18"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 518.0,
+      "sample_id": "old-cold-18"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 419.0,
+      "sample_id": "new-cold-19"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": true,
+      "value": 519.0,
+      "sample_id": "old-cold-19"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "start_interactive",
+      "ok": false,
+      "value": null,
+      "sample_id": "new-cold-fail-01",
+      "error": "synthetic timeout fixture"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 900.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-00"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1000.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-00"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 901.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-01"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1001.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-01"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 902.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-02"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1002.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-02"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 903.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-03"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1003.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-03"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 904.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-04"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1004.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-04"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 905.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-05"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1005.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-05"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 906.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-06"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1006.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-06"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 907.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-07"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1007.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-07"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 908.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-08"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1008.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-08"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 909.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-09"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1009.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-09"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 910.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-10"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1010.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-10"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 911.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-11"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1011.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-11"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 912.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-12"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1012.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-12"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 913.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-13"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1013.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-13"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 914.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-14"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1014.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-14"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 915.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-15"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1015.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-15"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 916.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-16"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1016.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-16"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 917.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-17"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1017.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-17"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 918.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-18"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1018.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-18"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 919.0,
+      "condition": "adb_running",
+      "sample_id": "new-discover-adb_running-19"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1019.0,
+      "condition": "adb_running",
+      "sample_id": "old-discover-adb_running-19"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1100.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-00"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1200.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-00"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1101.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-01"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1201.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-01"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1102.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-02"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1202.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-02"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1103.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-03"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1203.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-03"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1104.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-04"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1204.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-04"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1105.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-05"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1205.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-05"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1106.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-06"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1206.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-06"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1107.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-07"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1207.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-07"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1108.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-08"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1208.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-08"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1109.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-09"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1209.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-09"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1110.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-10"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1210.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-10"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1111.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-11"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1211.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-11"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1112.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-12"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1212.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-12"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1113.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-13"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1213.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-13"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1114.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-14"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1214.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-14"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1115.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-15"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1215.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-15"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1116.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-16"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1216.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-16"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1117.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-17"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1217.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-17"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1118.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-18"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1218.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-18"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1119.0,
+      "condition": "adb_first_start",
+      "sample_id": "new-discover-adb_first_start-19"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "cold",
+      "metric": "usb_discovery",
+      "ok": true,
+      "value": 1219.0,
+      "condition": "adb_first_start",
+      "sample_id": "old-discover-adb_first_start-19"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-00"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-01"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-02"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-03"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-04"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-05"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-06"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-07"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-08"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-09"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-10"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-11"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-12"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-13"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-14"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-15"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-16"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-17"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-18"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 50.0,
+      "method": "unified_clock",
+      "sample_id": "old-input-19"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-00"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-01"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-02"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-03"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-04"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-05"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-06"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-07"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-08"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-09"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-10"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-11"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-12"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-13"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-14"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-15"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-16"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-17"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-18"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "input_to_phone",
+      "ok": true,
+      "value": 55.0,
+      "method": "unified_clock",
+      "sample_id": "new-input-19"
+    },
+    {
+      "build": "old",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "presentation_fps",
+      "ok": true,
+      "value": 56.0,
+      "decode_mode": "software",
+      "downgraded": false,
+      "duration_s": 1800.0,
+      "source": {
+        "width": 2400,
+        "height": 1080,
+        "fps": 60,
+        "dynamic": true
+      },
+      "residual_touches": 0,
+      "leaked_tunnels": 0,
+      "received_fps": 60.0,
+      "decoded_fps": 59.0,
+      "dropped_frames": 12,
+      "resources": {
+        "cpu_pct": 15.0,
+        "gpu_pct": 9.0,
+        "memory_mib": 240.0
+      },
+      "series": [
+        {
+          "t_s": 0.0,
+          "presented_fps": 57.0,
+          "latency_ms": 30.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        },
+        {
+          "t_s": 300.0,
+          "presented_fps": 57.0,
+          "latency_ms": 30.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        },
+        {
+          "t_s": 600.0,
+          "presented_fps": 57.0,
+          "latency_ms": 30.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        },
+        {
+          "t_s": 900.0,
+          "presented_fps": 57.0,
+          "latency_ms": 30.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        },
+        {
+          "t_s": 1200.0,
+          "presented_fps": 57.0,
+          "latency_ms": 30.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        },
+        {
+          "t_s": 1500.0,
+          "presented_fps": 57.0,
+          "latency_ms": 30.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        },
+        {
+          "t_s": 1800.0,
+          "presented_fps": 57.0,
+          "latency_ms": 30.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        }
+      ],
+      "sample_id": "old-sustained"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "presentation_fps",
+      "ok": true,
+      "value": 57.0,
+      "decode_mode": "software",
+      "downgraded": false,
+      "duration_s": 1800.0,
+      "source": {
+        "width": 2400,
+        "height": 1080,
+        "fps": 60,
+        "dynamic": true
+      },
+      "residual_touches": 0,
+      "leaked_tunnels": 0,
+      "received_fps": 60.0,
+      "decoded_fps": 59.0,
+      "dropped_frames": 12,
+      "resources": {
+        "cpu_pct": 15.0,
+        "gpu_pct": 9.0,
+        "memory_mib": 240.0
+      },
+      "series": [
+        {
+          "t_s": 0.0,
+          "presented_fps": 57.0,
+          "latency_ms": 31.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        },
+        {
+          "t_s": 300.0,
+          "presented_fps": 57.0,
+          "latency_ms": 31.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        },
+        {
+          "t_s": 600.0,
+          "presented_fps": 57.0,
+          "latency_ms": 31.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        },
+        {
+          "t_s": 900.0,
+          "presented_fps": 57.0,
+          "latency_ms": 31.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        },
+        {
+          "t_s": 1200.0,
+          "presented_fps": 57.0,
+          "latency_ms": 31.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        },
+        {
+          "t_s": 1500.0,
+          "presented_fps": 57.0,
+          "latency_ms": 31.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        },
+        {
+          "t_s": 1800.0,
+          "presented_fps": 57.0,
+          "latency_ms": 31.0,
+          "backlog_frames": 0,
+          "cpu_pct": 15.0,
+          "gpu_pct": 9.0,
+          "memory_mib": 240.0
+        }
+      ],
+      "sample_id": "new-sustained"
+    },
+    {
+      "build": "new",
+      "transport": "usb",
+      "phase": "steady",
+      "metric": "presentation_fps",
+      "ok": true,
+      "value": 30.0,
+      "decode_mode": "software",
+      "downgraded": true,
+      "downgrade_reason": "reduced resolution to keep 30 fps",
+      "duration_s": 1800.0,
+      "source": {
+        "width": 1280,
+        "height": 720,
+        "fps": 30,
+        "dynamic": true
+      },
+      "residual_touches": 0,
+      "leaked_tunnels": 0,
+      "received_fps": 30.0,
+      "decoded_fps": 30.0,
+      "dropped_frames": 0,
+      "resources": {
+        "cpu_pct": 10.0,
+        "gpu_pct": 6.0,
+        "memory_mib": 180.0
+      },
+      "series": [
+        {
+          "t_s": 0.0,
+          "presented_fps": 30.0,
+          "latency_ms": 34.0,
+          "backlog_frames": 0,
+          "cpu_pct": 10.0,
+          "gpu_pct": 6.0,
+          "memory_mib": 180.0
+        },
+        {
+          "t_s": 600.0,
+          "presented_fps": 30.0,
+          "latency_ms": 34.0,
+          "backlog_frames": 0,
+          "cpu_pct": 10.0,
+          "gpu_pct": 6.0,
+          "memory_mib": 180.0
+        },
+        {
+          "t_s": 1200.0,
+          "presented_fps": 30.0,
+          "latency_ms": 34.0,
+          "backlog_frames": 0,
+          "cpu_pct": 10.0,
+          "gpu_pct": 6.0,
+          "memory_mib": 180.0
+        },
+        {
+          "t_s": 1800.0,
+          "presented_fps": 30.0,
+          "latency_ms": 34.0,
+          "backlog_frames": 0,
+          "cpu_pct": 10.0,
+          "gpu_pct": 6.0,
+          "memory_mib": 180.0
+        }
+      ],
+      "sample_id": "new-downgraded"
+    },
+    {
+      "build": "old",
+      "transport": "none",
+      "phase": "n/a",
+      "metric": "package_compressed",
+      "ok": true,
+      "value": 18.0,
+      "variant": "full_offline",
+      "resources": {
+        "cache_mib": 310.0,
+        "total_disk_mib": 340.0
+      },
+      "sample_id": "old-package_compressed"
+    },
+    {
+      "build": "new",
+      "transport": "none",
+      "phase": "n/a",
+      "metric": "package_compressed",
+      "ok": true,
+      "value": 13.19,
+      "variant": "full_offline",
+      "resources": {
+        "cache_mib": 310.0,
+        "total_disk_mib": 340.0
+      },
+      "sample_id": "new-package_compressed"
+    },
+    {
+      "build": "old",
+      "transport": "none",
+      "phase": "n/a",
+      "metric": "package_expanded",
+      "ok": true,
+      "value": 45.0,
+      "variant": "full_offline",
+      "resources": {
+        "cache_mib": 310.0,
+        "total_disk_mib": 340.0
+      },
+      "sample_id": "old-package_expanded"
+    },
+    {
+      "build": "new",
+      "transport": "none",
+      "phase": "n/a",
+      "metric": "package_expanded",
+      "ok": true,
+      "value": 29.44,
+      "variant": "full_offline",
+      "resources": {
+        "cache_mib": 310.0,
+        "total_disk_mib": 340.0
+      },
+      "sample_id": "new-package_expanded"
+    }
+  ]
+}
