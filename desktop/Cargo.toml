@@ -1,0 +1,17 @@
+[package]
+name = "touchweave-m0"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "x11", "wayland"] }
+egui-wgpu = "=0.31.1"
+libloading = "0.8"
+sha2 = "0.10"
+
+[profile.release]
+strip = "symbols"
+opt-level = 2
+panic = "abort"
