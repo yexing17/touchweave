@@ -10,30 +10,78 @@
   * { box-sizing: border-box; }
   html, body {
     margin: 0;
+    width: 100%;
     height: 100%;
     overflow: hidden;
     touch-action: none;
     overscroll-behavior: none;
     -webkit-user-select: none;
     user-select: none;
-    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
     background: #f4f6fa;
     color: #18263d;
   }
   @media (prefers-color-scheme: dark) {
     html, body { background: #121820; color: #e8eef7; }
-    .panel, .chip { background: #1b2430; border-color: #2d3b4e; }
-    #pad { background: #17212c; border-color: #3a4d65; }
+    #bar, #hud, #exportDialog { background: rgba(23, 32, 44, .92); border-color: #3a4d65; }
+    #pad { background: #17212c; }
     button { background: #243448; color: #e8eef7; border-color: #3a4d65; }
     .row { border-color: #263445; }
+    #exportText { background: #101820; color: #e8eef7; border-color: #3a4d65; }
   }
-  body { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; flex: none; }
-  h1 { font-size: 17px; margin: 0 6px 0 0; font-weight: 700; }
+  #pad {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    border: 0;
+    border-radius: 0;
+    background: #fff;
+    touch-action: none;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 64px 18px 26vh;
+    font-size: 17px;
+    font-weight: 600;
+    color: #64748b;
+  }
+  #pad small {
+    display: block;
+    margin-top: 8px;
+    font-size: 12px;
+    font-weight: 400;
+    opacity: .8;
+  }
+  #pad .intro { pointer-events: none; }
+  #bar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    background: rgba(255, 255, 255, .92);
+    border-bottom: 1px solid #cbd5e1;
+    pointer-events: none;
+  }
+  h1 { font-size: 13px; margin: 0 4px 0 0; font-weight: 700; white-space: nowrap; }
   .chip {
-    display: inline-flex; align-items: baseline; gap: 4px;
-    padding: 3px 8px; border: 1px solid #cbd5e1; border-radius: 7px;
-    background: #fff; white-space: nowrap;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 3px;
+    padding: 2px 6px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, .8);
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
   }
   .chip b { font-variant-numeric: tabular-nums; }
   #zeroState.ok { color: #146c43; font-weight: 700; }
@@ -43,86 +91,129 @@
     #zeroState.bad { color: #ff8a80; }
   }
   button {
-    min-height: 38px; padding: 6px 12px; border-radius: 7px;
-    border: 1px solid #cbd5e1; background: #fff; color: #18263d;
-    font: inherit; font-weight: 600; touch-action: manipulation;
+    min-height: 34px;
+    padding: 4px 8px;
+    border-radius: 7px;
+    border: 1px solid #cbd5e1;
+    background: #fff;
+    color: #18263d;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    pointer-events: auto;
+    touch-action: manipulation;
   }
-  .stage { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.25fr 1fr; gap: 8px; }
-  #pad {
-    position: relative; min-height: 0; border: 2px dashed #94a3b8; border-radius: 12px;
-    background: #fff; touch-action: none; overflow: hidden;
-    display: flex; align-items: center; justify-content: center; text-align: center;
-    padding: 18px; font-size: 17px; font-weight: 600;
+  #hud {
+    position: fixed;
+    left: 6px;
+    right: 6px;
+    bottom: 6px;
+    z-index: 2;
+    max-height: 24vh;
+    overflow: hidden;
+    padding: 5px 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, .82);
+    font-size: 10px;
+    line-height: 1.35;
+    pointer-events: none;
   }
-  #pad small { display: block; margin-top: 10px; font-size: 13px; font-weight: 400; opacity: .75; }
-  .panel {
-    min-height: 0; display: flex; flex-direction: column; gap: 6px;
-    border: 1px solid #cbd5e1; border-radius: 10px; background: #fff; padding: 8px;
-  }
-  .panel h2 { margin: 0; font-size: 13px; opacity: .75; font-weight: 600; }
-  #activeList { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; min-height: 1.4em; }
-  #log { flex: 1; min-height: 80px; overflow: auto; border-top: 1px solid #cbd5e1; }
-  .row {
-    display: grid; grid-template-columns: 4.5em 6.5em 6.5em 1fr; gap: 6px;
-    padding: 3px 2px; border-bottom: 1px solid #e2e8f0;
+  #hud * { pointer-events: none; }
+  #activeList, #note, #log {
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-size: 12px; font-variant-numeric: tabular-nums;
+    font-variant-numeric: tabular-nums;
+  }
+  #activeList { font-size: 11px; }
+  #note { margin: 1px 0; opacity: .82; }
+  #log { overflow: hidden; }
+  .row {
+    display: grid;
+    grid-template-columns: 4em 7em 6.5em 1fr;
+    gap: 5px;
+    border-bottom: 1px solid #e2e8f0;
+    white-space: nowrap;
   }
   .row.down { color: #1d4ed8; }
   .row.up { color: #047857; }
   .row.cancel { color: #b42318; font-weight: 700; }
-  details { flex: none; }
-  textarea {
-    width: 100%; height: 110px; resize: vertical; margin-top: 4px;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-size: 11px; -webkit-user-select: text; user-select: text;
+  #exportDialog {
+    position: fixed;
+    inset: 10px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, .97);
   }
-  .hint { font-size: 12px; opacity: .72; margin: 0; }
-  @media (max-width: 601px) {
-    header { gap: 4px; }
-    h1 { font-size: 15px; width: 100%; }
-    .chip { font-size: 12px; padding: 2px 6px; }
-    .stage { grid-template-columns: 1fr; grid-template-rows: 38vh minmax(0, 1fr); }
-    #pad { font-size: 15px; padding: 10px; }
+  #exportDialog[hidden] { display: none; }
+  #exportDialog .line { display: flex; align-items: center; gap: 6px; pointer-events: none; }
+  #exportDialog .line button { pointer-events: auto; }
+  #exportText {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    resize: none;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 6px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11px;
+    -webkit-user-select: text;
+    user-select: text;
+    touch-action: auto;
+    pointer-events: auto;
+  }
+  #exportDialog .hint { font-size: 11px; opacity: .75; margin: 0; }
+  @media (max-width: 700px) {
+    h1 { display: none; }
+    #pad { font-size: 15px; padding: 58px 10px 26vh; }
+    #hud { max-height: 22vh; font-size: 9px; }
+    .chip { font-size: 11px; padding: 2px 4px; }
+    button { min-height: 32px; padding: 3px 6px; font-size: 11px; }
   }
 </style>
 </head>
 <body>
-<header>
-  <h1>TouchWeave · 独立触摸测试页</h1>
-  <span class="chip">记录轮次 <b id="epoch">1</b></span>
+<div id="pad" aria-label="全屏多指触摸测试区域">
+  <div class="intro">
+    全屏触摸测试区
+    <small>单点、双指独立、同指往返、取消；顶部按钮与只读浮层外的位置都接收触摸</small>
+  </div>
+</div>
+<header id="bar">
+  <h1>M0.1 触摸测试</h1>
+  <span class="chip">轮次 <b id="epoch">1</b></span>
   <span class="chip">事件 <b id="count">0</b></span>
   <span class="chip">活动触点 <b id="active">0</b></span>
-  <span class="chip">最大同时 <b id="maxActive">0</b></span>
+  <span class="chip">最大 <b id="maxActive">0</b></span>
   <span class="chip">取消 <b id="cancels">0</b></span>
   <span class="chip"><span id="zeroState" class="ok">已归零</span></span>
+  <button id="fullscreen" type="button">全屏</button>
+  <button id="export" type="button">文本</button>
   <button id="clear" type="button">清空记录</button>
 </header>
-<p id="note" class="hint">仅本机内存记录，不联网、不落盘；刷新即清空。清空记录只重置序号和时间，不改变活动触点。</p>
-<div class="stage">
-  <div id="pad" aria-label="多指触摸测试区域">
-    <div>
-      在此区域测试多指与取消
-      <small>单点、双指独立、同指往返；抬起后确认活动触点归零</small>
-    </div>
+<section id="hud" aria-label="只读状态">
+  <div>当前活动触点：<span id="activeList">无</span></div>
+  <div id="note">只读浮层不拦截触摸；清空记录不改变活动触点，刷新即清空。仅本机内存记录，不联网、不落盘。</div>
+  <div id="log" role="log" aria-live="polite"></div>
+</section>
+<div id="exportDialog" hidden role="dialog" aria-label="文本记录">
+  <div class="line">
+    <b>文本记录（长按全选复制；仅本机）</b>
+    <button id="closeExport" type="button">关闭</button>
   </div>
-  <section class="panel">
-    <h2>当前活动触点</h2>
-    <div id="activeList">无</div>
-    <h2>事件顺序（最新在下方）</h2>
-    <div id="log" role="log" aria-live="polite"></div>
-    <details>
-      <summary>文本记录（可全选复制）</summary>
-      <textarea id="dump" readonly spellcheck="false" aria-label="文本记录"></textarea>
-    </details>
-  </section>
+  <p class="hint">关闭后继续测试；文本只在内存中生成，不联网。</p>
+  <textarea id="exportText" readonly spellcheck="false" aria-label="文本记录"></textarea>
 </div>
 <script>
 (function () {
   "use strict";
   var pad = document.getElementById("pad");
   var logEl = document.getElementById("log");
-  var dumpEl = document.getElementById("dump");
   var activeEl = document.getElementById("active");
   var activeListEl = document.getElementById("activeList");
   var epochEl = document.getElementById("epoch");
@@ -132,6 +223,11 @@
   var zeroEl = document.getElementById("zeroState");
   var noteEl = document.getElementById("note");
   var clearEl = document.getElementById("clear");
+  var fullscreenEl = document.getElementById("fullscreen");
+  var exportEl = document.getElementById("export");
+  var closeExportEl = document.getElementById("closeExport");
+  var dialogEl = document.getElementById("exportDialog");
+  var exportTextEl = document.getElementById("exportText");
   var active = new Map();
   var epoch = 1;
   var seq = 0;
@@ -171,8 +267,7 @@
   function record(type, id, x, y) {
     seq += 1;
     var ms = elapsed();
-    var cancelled = type === "pointercancel";
-    if (cancelled) cancels += 1;
+    if (type === "pointercancel") cancels += 1;
     var cls = type === "pointerdown" ? "down" :
       (type === "pointercancel" ? "cancel" : (type === "pointerup" ? "up" : ""));
     var row = document.createElement("div");
@@ -184,19 +279,19 @@
     a.textContent = "#" + seq;
     b.textContent = "t+" + ms + "ms";
     c.textContent = type;
-    d.textContent = "ID " + id + " (" + x + "," + y + ") 活动 " + active.size;
+    d.textContent = "pointerId=" + id + " (" + x + "," + y + ") 活动=" + active.size;
     row.appendChild(a);
     row.appendChild(b);
     row.appendChild(c);
     row.appendChild(d);
     logEl.appendChild(row);
-    logEl.scrollTop = logEl.scrollHeight;
+    while (logEl.children.length > 8) logEl.removeChild(logEl.firstChild);
     dumpLines.push(
       "round=" + epoch + " seq=" + seq + " t_ms=" + ms + " type=" + type +
       " pointerId=" + id + " x=" + x + " y=" + y +
       " active=" + active.size + " cancels=" + cancels
     );
-    dumpEl.value = dumpLines.join("\n");
+    exportTextEl.value = dumpLines.join("\n");
     renderStatus();
   }
   function endPointer(e, type) {
@@ -246,11 +341,40 @@
     cancels = 0;
     logEl.textContent = "";
     dumpLines = [];
-    dumpEl.value = "";
+    exportTextEl.value = "";
     noteEl.textContent = active.size === 0
       ? "记录已清空；当前无活动触点（已归零）。清空记录不改变活动触点。"
       : "记录已清空，但仍有 " + active.size + " 个活动触点（未归零）。清空记录不会抬起触点。";
     renderStatus();
+  });
+
+  exportEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    dialogEl.hidden = false;
+    exportTextEl.value = dumpLines.join("\n");
+  });
+  closeExportEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    dialogEl.hidden = true;
+  });
+
+  fullscreenEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    if (document.fullscreenElement) {
+      if (document.exitFullscreen) document.exitFullscreen();
+    } else if (document.documentElement.requestFullscreen) {
+      var request = document.documentElement.requestFullscreen();
+      if (request && request.catch) {
+        request.catch(function () {
+          noteEl.textContent = "浏览器未允许全屏；请手动隐藏地址栏后继续。";
+        });
+      }
+    } else {
+      noteEl.textContent = "此浏览器不支持全屏按钮；请手动隐藏地址栏后继续。";
+    }
+  });
+  document.addEventListener("fullscreenchange", function () {
+    fullscreenEl.textContent = document.fullscreenElement ? "退出全屏" : "全屏";
   });
 
   renderStatus();
