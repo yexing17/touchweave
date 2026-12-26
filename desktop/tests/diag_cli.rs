@@ -194,6 +194,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+fn record_latency(recorder: &latency::LatencyRecorder, segment: latency::Segment, us: u64) {
+    let start = Instant::now();
+    recorder.record_span(segment, start, start + Duration::from_micros(us));
+}
+
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct TempBase(PathBuf);
@@ -1046,23 +1051,23 @@ fn metrics_latency_reports_percentiles_from_injected_pipeline_samples() {
     let wake = WakeHandle::new();
     let mut host = FakeHost::default();
     for us in [100u64, 200, 300, 400] {
-        host.latency
-            .record(latency::Segment::DecodeCall, Duration::from_micros(us));
+        record_latency(&host.latency, latency::Segment::DecodeCall, us);
     }
     let frame_base = Instant::now();
     host.latency
         .record_prepare(7, frame_base, frame_base + Duration::from_micros(40));
     host.latency
         .record_paint(7, frame_base + Duration::from_micros(55));
-    host.latency
-        .record(latency::Segment::DecodedToPublish, Duration::from_micros(9));
-    host.latency.record(
+    record_latency(&host.latency, latency::Segment::DecodedToPublish, 9);
+    record_latency(
+        &host.latency,
         latency::Segment::ArmedInputToControlWrite,
-        Duration::from_micros(12),
+        12,
     );
-    host.latency.record(
+    record_latency(
+        &host.latency,
         latency::Segment::OldestMappedMessageToDispatch,
-        Duration::from_micros(17),
+        17,
     );
     let mut runtime = Runtime::start_in("latv", base.path(), wake).expect("runtime");
     let resp = call_ipc(&mut runtime, &mut host, base.path(), "latv", "metrics", &[]);
@@ -1107,8 +1112,7 @@ fn trace_stop_reports_trace_window_latency_and_keeps_recent_separate() {
     let base = TempBase::new("latency-trace");
     let wake = WakeHandle::new();
     let mut host = FakeHost::default();
-    host.latency
-        .record(latency::Segment::DecodeCall, Duration::from_micros(1000));
+    record_latency(&host.latency, latency::Segment::DecodeCall, 1000);
     let mut runtime = Runtime::start_in("ltrace", base.path(), wake).expect("runtime");
     let started = call_ipc(
         &mut runtime,
@@ -1119,17 +1123,13 @@ fn trace_stop_reports_trace_window_latency_and_keeps_recent_separate() {
         &[],
     );
     assert!(started.ok);
-    host.latency
-        .record(latency::Segment::DecodeCall, Duration::from_micros(2000));
+    record_latency(&host.latency, latency::Segment::DecodeCall, 2000);
     let frame_base = Instant::now();
     host.latency
         .record_prepare(1, frame_base, frame_base + Duration::from_micros(10));
     host.latency
         .record_paint(1, frame_base + Duration::from_micros(25));
-    host.latency.record(
-        latency::Segment::ArmedInputToControlWrite,
-        Duration::from_micros(7),
-    );
+    record_latency(&host.latency, latency::Segment::ArmedInputToControlWrite, 7);
 
     let stopped = call_ipc(
         &mut runtime,
@@ -1165,8 +1165,7 @@ fn trace_stop_reports_trace_window_latency_and_keeps_recent_separate() {
     );
 
     // Repeated reads keep the trace-window summary stable and ignore new samples.
-    host.latency
-        .record(latency::Segment::DecodeCall, Duration::from_micros(5000));
+    record_latency(&host.latency, latency::Segment::DecodeCall, 5000);
     let repeated = call_ipc(
         &mut runtime,
         &mut host,
@@ -1234,11 +1233,11 @@ fn max_capacity_trace_with_latency_stays_bounded_and_parseable() {
     assert!(started.ok, "{}", started.to_json().to_json_string());
     assert_eq!(started.data.get("max_samples").unwrap().as_u64(), Some(240));
     for us in 0..300u64 {
-        host.latency
-            .record(latency::Segment::DecodeCall, Duration::from_micros(us));
-        host.latency.record(
+        record_latency(&host.latency, latency::Segment::DecodeCall, us);
+        record_latency(
+            &host.latency,
             latency::Segment::ArmedInputToControlWrite,
-            Duration::from_micros(us + 1),
+            us + 1,
         );
     }
     let deadline = Instant::now() + Duration::from_secs(3);

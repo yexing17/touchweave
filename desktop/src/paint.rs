@@ -204,7 +204,7 @@ impl CallbackTrait for VideoPaint {
                 return vec![];
             }
         }
-        let prepare_at = Instant::now();
+        let prepare_at = self.latency.as_ref().map(|_| Instant::now());
         if res
             .get::<Resources>()
             .is_none_or(|r| r.last.size != self.frame.size)
@@ -225,8 +225,8 @@ impl CallbackTrait for VideoPaint {
             );
         }
         r.last = self.frame.clone();
-        if let (Some(recorder), Some(published_at)) =
-            (&self.latency, self.frame.timing.published_at)
+        if let (Some(recorder), Some(prepare_at), Some(published_at)) =
+            (&self.latency, prepare_at, self.frame.timing.published_at)
         {
             recorder.record_prepare(self.seq, published_at, prepare_at);
         }
@@ -238,13 +238,13 @@ impl CallbackTrait for VideoPaint {
         pass: &mut RenderPass<'static>,
         res: &CallbackResources,
     ) {
-        let paint_at = Instant::now();
+        let paint_at = self.latency.as_ref().map(|_| Instant::now());
         let r = res.get::<Resources>().unwrap();
         pass.set_pipeline(&r.pipeline);
         pass.set_bind_group(0, &r.bind, &[]);
         pass.draw(0..3, 0..1);
         self.stats.record(self.seq);
-        if let Some(recorder) = &self.latency {
+        if let (Some(recorder), Some(paint_at)) = (&self.latency, paint_at) {
             recorder.record_paint(self.seq, paint_at);
         }
         if !self.shown.swap(true, Ordering::AcqRel) {

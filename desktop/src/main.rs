@@ -985,9 +985,7 @@ impl Desktop {
             if let (Some(recorder), Some(at), Some(oldest)) =
                 (&self.latency, dispatch_at, oldest_mapped)
             {
-                if let Some(elapsed) = at.checked_duration_since(oldest) {
-                    recorder.record(latency::Segment::OldestMappedMessageToDispatch, elapsed);
-                }
+                recorder.record_span(latency::Segment::OldestMappedMessageToDispatch, oldest, at);
             }
             self.emit(touches, dispatch_at);
         }

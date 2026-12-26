@@ -285,6 +285,7 @@ fn fill_plane<'a>(
 pub fn stream(
     input: &mut impl Read,
     dir: &Path,
+    timed: bool,
     mut notify: impl FnMut(Size, Option<Frame>) -> bool,
 ) -> io::Result<()> {
     protocol::codec(input)?;
@@ -292,13 +293,7 @@ pub fn stream(
     let mut config = Vec::new();
     let mut size = [0, 0];
     loop {
-        let packet = protocol::packet(input)?;
-        // Captured after `protocol::packet` has returned, i.e. once the packet
-        // payload has been fully read. This times the decode call that yields a
-        // frame; FFmpeg may buffer output, so it is not a PTS-matched claim
-        // about which input packet produced that frame.
-        let read_done = Instant::now();
-        match packet {
+        match protocol::packet(input)? {
             Packet::Session(s) => {
                 size = s;
                 config.clear();
@@ -314,6 +309,11 @@ pub fn stream(
                 config.extend(data);
             }
             Packet::Video { pts, key, data } => {
+                // Captured after `protocol::packet` has returned, i.e. once the
+                // packet payload has been fully read. This times the decode call
+                // that yields a frame; FFmpeg may buffer output, so it is not a
+                // PTS-matched claim about which input packet produced that frame.
+                let read_done = timed.then(Instant::now);
                 if size[0] == 0 {
                     return Err(io::Error::other("缺少视频尺寸"));
                 }
@@ -330,8 +330,10 @@ pub fn stream(
                     std::mem::take(&mut config)
                 };
                 if let Some(mut frame) = decoder.as_mut().unwrap().decode(&payload, size, pts)? {
-                    frame.timing.decode_started = Some(read_done);
-                    frame.timing.decoded_ready = Some(Instant::now());
+                    if let Some(started) = read_done {
+                        frame.timing.decode_started = Some(started);
+                        frame.timing.decoded_ready = Some(Instant::now());
+                    }
                     if !notify(size, Some(frame)) {
                         return Ok(());
                     }

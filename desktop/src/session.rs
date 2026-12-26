@@ -94,12 +94,8 @@ impl Shared {
             (&self.latency, published_at, timing)
         {
             if let (Some(started), Some(ready)) = (timing.decode_started, timing.decoded_ready) {
-                if let Some(elapsed) = ready.checked_duration_since(started) {
-                    recorder.record(Segment::DecodeCall, elapsed);
-                }
-                if let Some(elapsed) = published_at.checked_duration_since(ready) {
-                    recorder.record(Segment::DecodedToPublish, elapsed);
-                }
+                recorder.record_span(Segment::DecodeCall, started, ready);
+                recorder.record_span(Segment::DecodedToPublish, ready, published_at);
             }
         }
         if has_frame {
@@ -177,7 +173,8 @@ impl Session {
                 let bytes = std::fs::read(dir.join("demo.twv"))?;
                 while !shared.canceled() {
                     let t = Instant::now();
-                    let result = video::stream(&mut &bytes[..], &dir, |_, mut frame| {
+                    let timed = shared.latency.is_some();
+                    let result = video::stream(&mut &bytes[..], &dir, timed, |_, mut frame| {
                         if let Some(f) = frame.as_mut() {
                             thread::sleep(
                                 Duration::from_micros(f.pts)
@@ -428,7 +425,11 @@ fn pump_loop(
                     break;
                 }
                 if let (Some(recorder), Some(input_at)) = (&shared.latency, message.input_at) {
-                    recorder.record(Segment::ArmedInputToControlWrite, input_at.elapsed());
+                    recorder.record_span(
+                        Segment::ArmedInputToControlWrite,
+                        input_at,
+                        Instant::now(),
+                    );
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => closed = true,
@@ -461,7 +462,8 @@ fn pump(
     });
     let v = shared.clone();
     let decode = thread::spawn(move || {
-        if let Err(e) = video::stream(&mut Interruptible(&mut video, &v), &dir, |_, f| {
+        let timed = v.latency.is_some();
+        if let Err(e) = video::stream(&mut Interruptible(&mut video, &v), &dir, timed, |_, f| {
             v.publish(f)
         }) {
             if v.canceled() {
@@ -486,7 +488,7 @@ pub fn bench(path: &PathBuf, dir: &std::path::Path) -> io::Result<String> {
     let mut first = Duration::ZERO;
     let mut size: Size = [0; 2];
     let start = Instant::now();
-    let r = video::stream(&mut &bytes[..], dir, |s, f| {
+    let r = video::stream(&mut &bytes[..], dir, false, |s, f| {
         size = s;
         if f.is_some() {
             if count == 0 {
@@ -573,10 +575,8 @@ mod tests {
     fn publish_records_same_frame_pipeline_latency_and_epoch_resets_window() {
         let recorder = Arc::new(LatencyRecorder::new());
         let shared = test_shared(Some(recorder.clone()));
-        let now = Instant::now();
-        let started = now
-            .checked_sub(Duration::from_millis(5))
-            .expect("test clock");
+        let started = Instant::now();
+        thread::sleep(Duration::from_millis(2));
         let mut frame = fake_frame();
         frame.timing.decode_started = Some(started);
         frame.timing.decoded_ready = Some(started + Duration::from_micros(11));
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(report.decode_call.samples, 1);
         assert_eq!(report.decode_call.max_us, Some(11));
         assert_eq!(report.decoded_to_publish.samples, 1);
-        assert!(report.decoded_to_publish.max_us.unwrap() >= 4000);
+        assert!(report.decoded_to_publish.max_us.unwrap() >= 1000);
         assert!(shared
             .latest
             .lock()
@@ -610,9 +610,8 @@ mod tests {
         let shared = test_shared(Some(recorder.clone()));
         shared.latest.lock().unwrap().count = 1;
         let (tx, rx) = mpsc::sync_channel::<Queued>(8);
-        let input_at = Instant::now()
-            .checked_sub(Duration::from_micros(50))
-            .expect("test clock");
+        let input_at = Instant::now();
+        thread::sleep(Duration::from_millis(2));
         tx.send(Queued {
             generation: 0,
             epoch: 0,
@@ -633,7 +632,7 @@ mod tests {
         assert_eq!(out.len(), 32);
         let report = recorder.report();
         assert_eq!(report.armed_input_to_control_write.samples, 1);
-        assert!(report.armed_input_to_control_write.max_us.unwrap() >= 50);
+        assert!(report.armed_input_to_control_write.max_us.unwrap() >= 1000);
 
         // Untimed/cleanup-style writes still send bytes but add no input sample.
         let (tx, rx) = mpsc::sync_channel::<Queued>(8);

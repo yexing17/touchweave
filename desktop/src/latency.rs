@@ -141,24 +141,59 @@ struct Pending {
     in_trace: bool,
 }
 
-#[derive(Default)]
 struct State {
     paused: bool,
     trace_on: bool,
+    window_start: Instant,
+    trace_start: Option<Instant>,
     recent: Rings,
     trace: Rings,
     pending: BTreeMap<u64, Pending>,
     last_painted_seq: u64,
 }
 
-#[derive(Default)]
+impl State {
+    fn new() -> Self {
+        Self {
+            paused: false,
+            trace_on: false,
+            window_start: Instant::now(),
+            trace_start: None,
+            recent: Rings::default(),
+            trace: Rings::default(),
+            pending: BTreeMap::new(),
+            last_painted_seq: 0,
+        }
+    }
+
+    fn clear_window(&mut self) {
+        let now = Instant::now();
+        self.window_start = now;
+        if self.trace_on {
+            self.trace_start = Some(now);
+        }
+        self.recent.clear();
+        self.trace.clear();
+        self.pending.clear();
+        self.last_painted_seq = 0;
+    }
+}
+
 pub struct LatencyRecorder {
     state: Mutex<State>,
 }
 
+impl Default for LatencyRecorder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LatencyRecorder {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            state: Mutex::new(State::new()),
+        }
     }
 
     /// Summary of the most recent samples for the current session window.
@@ -168,27 +203,21 @@ impl LatencyRecorder {
 
     /// Clear both the recent and trace windows without changing pause/trace mode.
     pub fn reset(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.recent.clear();
-        state.trace.clear();
-        state.pending.clear();
-        state.last_painted_seq = 0;
+        self.state.lock().unwrap().clear_window();
     }
 
     /// Pause collection while frozen and discard any mixed samples.
     pub fn set_paused(&self, paused: bool) {
         let mut state = self.state.lock().unwrap();
         state.paused = paused;
-        state.recent.clear();
-        state.trace.clear();
-        state.pending.clear();
-        state.last_painted_seq = 0;
+        state.clear_window();
     }
 
     /// Start a fresh bounded trace window; recent samples stay intact.
     pub fn start_trace(&self) {
         let mut state = self.state.lock().unwrap();
         state.trace_on = true;
+        state.trace_start = Some(Instant::now());
         state.trace.clear();
         for pending in state.pending.values_mut() {
             pending.in_trace = false;
@@ -199,6 +228,7 @@ impl LatencyRecorder {
     pub fn stop_trace(&self) -> LatencyReport {
         let mut state = self.state.lock().unwrap();
         state.trace_on = false;
+        state.trace_start = None;
         let report = state.trace.report();
         state.trace.clear();
         for pending in state.pending.values_mut() {
@@ -207,15 +237,23 @@ impl LatencyRecorder {
         report
     }
 
-    pub fn record(&self, segment: Segment, duration: Duration) {
-        let us = micros(duration);
+    /// Record a completed segment only if its start belongs to the current
+    /// window (and, for trace, to the active trace window). Samples that began
+    /// before a reset/freeze/trace start are rejected rather than mixed in.
+    pub fn record_span(&self, segment: Segment, started_at: Instant, finished_at: Instant) {
+        let Some(elapsed) = finished_at.checked_duration_since(started_at) else {
+            return;
+        };
+        let us = micros(elapsed);
         let mut state = self.state.lock().unwrap();
-        if state.paused {
+        if state.paused || started_at < state.window_start {
             return;
         }
         state.recent.push(segment, us);
-        if state.trace_on {
-            state.trace.push(segment, us);
+        if let (true, Some(trace_start)) = (state.trace_on, state.trace_start) {
+            if started_at >= trace_start {
+                state.trace.push(segment, us);
+            }
         }
     }
 
@@ -228,12 +266,18 @@ impl LatencyRecorder {
         if state.paused || seq <= state.last_painted_seq || state.pending.contains_key(&seq) {
             return;
         }
+        if published_at < state.window_start || prepare_at < state.window_start {
+            return;
+        }
         let Some(elapsed) = prepare_at.checked_duration_since(published_at) else {
             return;
         };
         let us = micros(elapsed);
         state.recent.push(Segment::PublishToPrepare, us);
-        let in_trace = state.trace_on;
+        let in_trace = state.trace_on
+            && state
+                .trace_start
+                .is_some_and(|start| published_at >= start && prepare_at >= start);
         if in_trace {
             state.trace.push(Segment::PublishToPrepare, us);
         }
@@ -264,6 +308,9 @@ impl LatencyRecorder {
         let Some(pending) = state.pending.get(&seq).copied() else {
             return;
         };
+        if pending.published_at < state.window_start || pending.prepare_at < state.window_start {
+            return;
+        }
         let (Some(prepare_elapsed), Some(total_elapsed)) = (
             paint_at.checked_duration_since(pending.prepare_at),
             paint_at.checked_duration_since(pending.published_at),
@@ -276,7 +323,12 @@ impl LatencyRecorder {
         let total_us = micros(total_elapsed);
         state.recent.push(Segment::PrepareToPaint, prepare_us);
         state.recent.push(Segment::PublishToPaint, total_us);
-        if pending.in_trace && state.trace_on {
+        if pending.in_trace
+            && state.trace_on
+            && state
+                .trace_start
+                .is_some_and(|start| pending.published_at >= start && pending.prepare_at >= start)
+        {
             state.trace.push(Segment::PrepareToPaint, prepare_us);
             state.trace.push(Segment::PublishToPaint, total_us);
         }
@@ -287,12 +339,17 @@ impl LatencyRecorder {
 mod tests {
     use super::*;
 
+    fn rec_span(recorder: &LatencyRecorder, segment: Segment, duration: Duration) {
+        let start = Instant::now();
+        recorder.record_span(segment, start, start + duration);
+    }
+
     #[test]
     fn summary_uses_nearest_rank_and_bounded_window() {
         let recorder = LatencyRecorder::new();
         assert_eq!(recorder.report().decode_call, SegmentSummary::default());
         for us in 1..=300u64 {
-            recorder.record(Segment::DecodeCall, Duration::from_micros(us));
+            rec_span(&recorder, Segment::DecodeCall, Duration::from_micros(us));
         }
         let summary = recorder.report().decode_call;
         assert_eq!(summary.samples, WINDOW_SAMPLES as u64);
@@ -303,7 +360,7 @@ mod tests {
 
         let small = LatencyRecorder::new();
         for us in [40u64, 10, 30, 20] {
-            small.record(Segment::DecodedToPublish, Duration::from_micros(us));
+            rec_span(&small, Segment::DecodedToPublish, Duration::from_micros(us));
         }
         let summary = small.report().decoded_to_publish;
         assert_eq!(summary.samples, 4);
@@ -340,12 +397,16 @@ mod tests {
     fn trace_window_pause_and_reset_stay_separate() {
         let recorder = LatencyRecorder::new();
         let base = Instant::now();
-        recorder.record(Segment::DecodeCall, Duration::from_micros(100));
-        recorder.record(Segment::ArmedInputToControlWrite, Duration::from_micros(7));
+        rec_span(&recorder, Segment::DecodeCall, Duration::from_micros(100));
+        rec_span(
+            &recorder,
+            Segment::ArmedInputToControlWrite,
+            Duration::from_micros(7),
+        );
         recorder.record_prepare(1, base, base + Duration::from_micros(1));
         recorder.start_trace();
         recorder.record_paint(1, base + Duration::from_micros(9));
-        recorder.record(Segment::DecodeCall, Duration::from_micros(200));
+        rec_span(&recorder, Segment::DecodeCall, Duration::from_micros(200));
         let trace = recorder.stop_trace();
         assert_eq!(trace.decode_call.samples, 1);
         assert_eq!(trace.decode_call.max_us, Some(200));
@@ -353,24 +414,60 @@ mod tests {
         assert_eq!(trace.prepare_to_paint.samples, 0);
         assert_eq!(trace.armed_input_to_control_write.samples, 0);
 
-        recorder.record(Segment::DecodeCall, Duration::from_micros(300));
+        rec_span(&recorder, Segment::DecodeCall, Duration::from_micros(300));
         let recent = recorder.report().decode_call;
         assert_eq!(recent.samples, 3);
         assert_eq!(recent.p50_us, Some(200));
 
         recorder.start_trace();
-        recorder.record(Segment::DecodeCall, Duration::from_micros(400));
+        rec_span(&recorder, Segment::DecodeCall, Duration::from_micros(400));
         recorder.set_paused(true);
-        recorder.record(Segment::DecodeCall, Duration::from_micros(500));
+        rec_span(&recorder, Segment::DecodeCall, Duration::from_micros(500));
         assert_eq!(recorder.report().decode_call.samples, 0);
         assert_eq!(recorder.stop_trace().decode_call.samples, 0);
 
         recorder.set_paused(false);
-        recorder.record(Segment::DecodeCall, Duration::from_micros(600));
+        rec_span(&recorder, Segment::DecodeCall, Duration::from_micros(600));
         recorder.start_trace();
-        recorder.record(Segment::DecodeCall, Duration::from_micros(700));
+        rec_span(&recorder, Segment::DecodeCall, Duration::from_micros(700));
         recorder.reset();
         assert_eq!(recorder.report().decode_call.samples, 0);
         assert_eq!(recorder.stop_trace().decode_call.samples, 0);
+    }
+
+    #[test]
+    fn samples_started_before_reset_or_trace_window_are_rejected() {
+        let recorder = LatencyRecorder::new();
+        let before = Instant::now()
+            .checked_sub(Duration::from_millis(2))
+            .expect("test clock");
+        recorder.set_paused(true);
+        recorder.set_paused(false);
+        let resume = Instant::now();
+        // A frame published before resume but first prepared after resume must
+        // not enter the new stats window.
+        recorder.record_prepare(9, before, resume);
+        recorder.record_paint(9, resume + Duration::from_micros(5));
+        let report = recorder.report();
+        assert_eq!(report.publish_to_prepare.samples, 0);
+        assert_eq!(report.prepare_to_paint.samples, 0);
+        assert_eq!(report.publish_to_paint.samples, 0);
+        recorder.record_span(Segment::ArmedInputToControlWrite, before, resume);
+        assert_eq!(recorder.report().armed_input_to_control_write.samples, 0);
+
+        let before_trace = Instant::now();
+        std::thread::sleep(Duration::from_millis(1));
+        recorder.start_trace();
+        let after_trace = Instant::now() + Duration::from_micros(20);
+        recorder.record_span(Segment::DecodeCall, before_trace, after_trace);
+        recorder.record_span(
+            Segment::DecodeCall,
+            after_trace,
+            after_trace + Duration::from_micros(30),
+        );
+        assert_eq!(recorder.report().decode_call.samples, 2);
+        let trace = recorder.stop_trace();
+        assert_eq!(trace.decode_call.samples, 1);
+        assert_eq!(trace.decode_call.max_us, Some(30));
     }
 }

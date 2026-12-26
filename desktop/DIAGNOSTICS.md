@@ -65,7 +65,7 @@ stdout 固定为**单行纯 ASCII JSON**（非 ASCII 以 `\uXXXX` 转义，Pytho
 
 ## 分段时延（仅 `--diagnostics`，内存有界，无每帧写盘）
 
-`metrics.latency` 汇总当前会话最近最多 240 个样本；`trace-stop.latency` 汇总本次 trace 窗口（含自动停止）的样本，重复读取保持不变。每个字段为 `{"samples","p50_us","p95_us","max_us"}`（最近秩分位，微秒，无样本为 `null`）。选机时新建记录器；视频 epoch 变化及进入/退出冻结会清空，绝不混合设备、代次或冻结样本。
+`metrics.latency` 汇总当前会话最近最多 240 个样本；`trace-stop.latency` 汇总本次 trace 窗口（含自动停止）的样本，重复读取保持不变。每个字段为 `{"samples","p50_us","p95_us","max_us"}`（最近秩分位，微秒，无样本为 `null`）。选机时新建记录器；视频 epoch 变化及进入/退出冻结会清空并拒绝起点早于新窗口的样本，绝不混合设备、代次或冻结样本。仅 `--diagnostics` 开启时采样。
 
 | 段 | 精确边界 |
 | --- | --- |
@@ -77,7 +77,7 @@ stdout 固定为**单行纯 ASCII JSON**（非 ASCII 以 `\uXXXX` 转义，Pytho
 | `armed_input_to_control_write` | 已接管时 egui 输入派发开始 → 每个产生触点的控制 socket `write_all` 成功返回；不采集键值或画面 |
 | `oldest_mapped_message_to_dispatch` | Windows 自有窗口消息钩子收到的本批最早一条已映射、非重复按键消息（可用 `GetTickCount` 与 `MSG.time` 回绕安全差值校正）→ 已接管 egui 输入派发起点；每批一个样本，仅 armed 且 `--diagnostics` 时记录，不保存键值，不是逐键延迟 |
 
-`paint` 指 wgpu 回调提交，不能当作屏幕实际显示；输入段止于本机 socket 写完，且 `oldest_mapped_message_to_dispatch` 只到本机 egui 派发，均不是按键到手机响应。停用、重新接管与冻结会清除上述输入等待状态。离线演示的合成节奏不计入 `decode_call`/`decoded_to_publish`；各段样本数可因跳帧不同。
+`paint` 段止于 wgpu `paint` 回调开始，并非绘制完成或屏幕实际显示；输入段止于本机 socket 写完，且 `oldest_mapped_message_to_dispatch` 只到本机 egui 派发，均不是按键到手机响应。停用、重新接管与冻结会清除上述输入等待状态。离线演示的合成节奏不计入 `decode_call`/`decoded_to_publish`；各段样本数可因跳帧不同。
 
 ## 离线验证
 
