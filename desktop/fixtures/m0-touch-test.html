@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>TouchWeave · M0.1 独立触摸测试页</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    overscroll-behavior: none;
+    -webkit-user-select: none;
+    user-select: none;
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: #f4f6fa;
+    color: #18263d;
+  }
+  @media (prefers-color-scheme: dark) {
+    html, body { background: #121820; color: #e8eef7; }
+    .panel, .chip { background: #1b2430; border-color: #2d3b4e; }
+    #pad { background: #17212c; border-color: #3a4d65; }
+    button { background: #243448; color: #e8eef7; border-color: #3a4d65; }
+    .row { border-color: #263445; }
+  }
+  body { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; flex: none; }
+  h1 { font-size: 17px; margin: 0 6px 0 0; font-weight: 700; }
+  .chip {
+    display: inline-flex; align-items: baseline; gap: 4px;
+    padding: 3px 8px; border: 1px solid #cbd5e1; border-radius: 7px;
+    background: #fff; white-space: nowrap;
+  }
+  .chip b { font-variant-numeric: tabular-nums; }
+  #zeroState.ok { color: #146c43; font-weight: 700; }
+  #zeroState.bad { color: #b42318; font-weight: 700; }
+  @media (prefers-color-scheme: dark) {
+    #zeroState.ok { color: #6ee7a8; }
+    #zeroState.bad { color: #ff8a80; }
+  }
+  button {
+    min-height: 38px; padding: 6px 12px; border-radius: 7px;
+    border: 1px solid #cbd5e1; background: #fff; color: #18263d;
+    font: inherit; font-weight: 600; touch-action: manipulation;
+  }
+  .stage { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.25fr 1fr; gap: 8px; }
+  #pad {
+    position: relative; min-height: 0; border: 2px dashed #94a3b8; border-radius: 12px;
+    background: #fff; touch-action: none; overflow: hidden;
+    display: flex; align-items: center; justify-content: center; text-align: center;
+    padding: 18px; font-size: 17px; font-weight: 600;
+  }
+  #pad small { display: block; margin-top: 10px; font-size: 13px; font-weight: 400; opacity: .75; }
+  .panel {
+    min-height: 0; display: flex; flex-direction: column; gap: 6px;
+    border: 1px solid #cbd5e1; border-radius: 10px; background: #fff; padding: 8px;
+  }
+  .panel h2 { margin: 0; font-size: 13px; opacity: .75; font-weight: 600; }
+  #activeList { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; min-height: 1.4em; }
+  #log { flex: 1; min-height: 80px; overflow: auto; border-top: 1px solid #cbd5e1; }
+  .row {
+    display: grid; grid-template-columns: 4.5em 6.5em 6.5em 1fr; gap: 6px;
+    padding: 3px 2px; border-bottom: 1px solid #e2e8f0;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px; font-variant-numeric: tabular-nums;
+  }
+  .row.down { color: #1d4ed8; }
+  .row.up { color: #047857; }
+  .row.cancel { color: #b42318; font-weight: 700; }
+  details { flex: none; }
+  textarea {
+    width: 100%; height: 110px; resize: vertical; margin-top: 4px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11px; -webkit-user-select: text; user-select: text;
+  }
+  .hint { font-size: 12px; opacity: .72; margin: 0; }
+  @media (max-width: 601px) {
+    header { gap: 4px; }
+    h1 { font-size: 15px; width: 100%; }
+    .chip { font-size: 12px; padding: 2px 6px; }
+    .stage { grid-template-columns: 1fr; grid-template-rows: 38vh minmax(0, 1fr); }
+    #pad { font-size: 15px; padding: 10px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>TouchWeave · 独立触摸测试页</h1>
+  <span class="chip">记录轮次 <b id="epoch">1</b></span>
+  <span class="chip">事件 <b id="count">0</b></span>
+  <span class="chip">活动触点 <b id="active">0</b></span>
+  <span class="chip">最大同时 <b id="maxActive">0</b></span>
+  <span class="chip">取消 <b id="cancels">0</b></span>
+  <span class="chip"><span id="zeroState" class="ok">已归零</span></span>
+  <button id="clear" type="button">清空记录</button>
+</header>
+<p id="note" class="hint">仅本机内存记录，不联网、不落盘；刷新即清空。清空记录只重置序号和时间，不改变活动触点。</p>
+<div class="stage">
+  <div id="pad" aria-label="多指触摸测试区域">
+    <div>
+      在此区域测试多指与取消
+      <small>单点、双指独立、同指往返；抬起后确认活动触点归零</small>
+    </div>
+  </div>
+  <section class="panel">
+    <h2>当前活动触点</h2>
+    <div id="activeList">无</div>
+    <h2>事件顺序（最新在下方）</h2>
+    <div id="log" role="log" aria-live="polite"></div>
+    <details>
+      <summary>文本记录（可全选复制）</summary>
+      <textarea id="dump" readonly spellcheck="false" aria-label="文本记录"></textarea>
+    </details>
+  </section>
+</div>
+<script>
+(function () {
+  "use strict";
+  var pad = document.getElementById("pad");
+  var logEl = document.getElementById("log");
+  var dumpEl = document.getElementById("dump");
+  var activeEl = document.getElementById("active");
+  var activeListEl = document.getElementById("activeList");
+  var epochEl = document.getElementById("epoch");
+  var countEl = document.getElementById("count");
+  var maxEl = document.getElementById("maxActive");
+  var cancelsEl = document.getElementById("cancels");
+  var zeroEl = document.getElementById("zeroState");
+  var noteEl = document.getElementById("note");
+  var clearEl = document.getElementById("clear");
+  var active = new Map();
+  var epoch = 1;
+  var seq = 0;
+  var started = performance.now();
+  var maxActive = 0;
+  var cancels = 0;
+  var dumpLines = [];
+
+  function elapsed() {
+    return (performance.now() - started).toFixed(1);
+  }
+  function pointText(id) {
+    var p = active.get(id);
+    return "ID " + id + " " + p.type + " (" + p.x + ", " + p.y + ")";
+  }
+  function renderStatus() {
+    activeEl.textContent = String(active.size);
+    countEl.textContent = String(seq);
+    epochEl.textContent = String(epoch);
+    maxEl.textContent = String(maxActive);
+    cancelsEl.textContent = String(cancels);
+    if (active.size === 0) {
+      zeroEl.textContent = "已归零";
+      zeroEl.className = "ok";
+    } else {
+      zeroEl.textContent = "未归零";
+      zeroEl.className = "bad";
+    }
+    if (active.size === 0) {
+      activeListEl.textContent = "无";
+    } else {
+      var items = [];
+      active.forEach(function (_, id) { items.push(pointText(id)); });
+      activeListEl.textContent = items.join(" · ");
+    }
+  }
+  function record(type, id, x, y) {
+    seq += 1;
+    var ms = elapsed();
+    var cancelled = type === "pointercancel";
+    if (cancelled) cancels += 1;
+    var cls = type === "pointerdown" ? "down" :
+      (type === "pointercancel" ? "cancel" : (type === "pointerup" ? "up" : ""));
+    var row = document.createElement("div");
+    row.className = "row " + cls;
+    var a = document.createElement("span");
+    var b = document.createElement("span");
+    var c = document.createElement("span");
+    var d = document.createElement("span");
+    a.textContent = "#" + seq;
+    b.textContent = "t+" + ms + "ms";
+    c.textContent = type;
+    d.textContent = "ID " + id + " (" + x + "," + y + ") 活动 " + active.size;
+    row.appendChild(a);
+    row.appendChild(b);
+    row.appendChild(c);
+    row.appendChild(d);
+    logEl.appendChild(row);
+    logEl.scrollTop = logEl.scrollHeight;
+    dumpLines.push(
+      "round=" + epoch + " seq=" + seq + " t_ms=" + ms + " type=" + type +
+      " pointerId=" + id + " x=" + x + " y=" + y +
+      " active=" + active.size + " cancels=" + cancels
+    );
+    dumpEl.value = dumpLines.join("\n");
+    renderStatus();
+  }
+  function endPointer(e, type) {
+    if (!active.has(e.pointerId)) return;
+    active.delete(e.pointerId);
+    record(type, e.pointerId, Math.round(e.clientX), Math.round(e.clientY));
+  }
+
+  pad.addEventListener("pointerdown", function (e) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    active.set(e.pointerId, {
+      type: e.pointerType || "unknown",
+      x: Math.round(e.clientX),
+      y: Math.round(e.clientY)
+    });
+    maxActive = Math.max(maxActive, active.size);
+    try { pad.setPointerCapture(e.pointerId); } catch (_) {}
+    record("pointerdown", e.pointerId, Math.round(e.clientX), Math.round(e.clientY));
+  }, { passive: false });
+
+  window.addEventListener("pointermove", function (e) {
+    if (!active.has(e.pointerId)) return;
+    active.set(e.pointerId, {
+      type: e.pointerType || "unknown",
+      x: Math.round(e.clientX),
+      y: Math.round(e.clientY)
+    });
+    e.preventDefault();
+    record("pointermove", e.pointerId, Math.round(e.clientX), Math.round(e.clientY));
+  }, { passive: false });
+
+  window.addEventListener("pointerup", function (e) {
+    endPointer(e, "pointerup");
+  }, { passive: false });
+
+  window.addEventListener("pointercancel", function (e) {
+    endPointer(e, "pointercancel");
+  }, { passive: false });
+
+  clearEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    epoch += 1;
+    seq = 0;
+    started = performance.now();
+    maxActive = active.size;
+    cancels = 0;
+    logEl.textContent = "";
+    dumpLines = [];
+    dumpEl.value = "";
+    noteEl.textContent = active.size === 0
+      ? "记录已清空；当前无活动触点（已归零）。清空记录不改变活动触点。"
+      : "记录已清空，但仍有 " + active.size + " 个活动触点（未归零）。清空记录不会抬起触点。";
+    renderStatus();
+  });
+
+  renderStatus();
+})();
+</script>
+</body>
+</html>
