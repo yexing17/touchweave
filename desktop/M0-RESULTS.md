@@ -46,6 +46,12 @@ Windows 10 x64 远程桌面会话断开，POCO F2 Pro（lmi，Android 10）横�
 
 本地证据包括[验收条件](target/usb-20261226/check.md)、[窗口 GPU 回读](target/usb-20261226/gpu.png)、[手机对照](target/usb-20261226/usb-state.png)、[窗口状态](target/usb-20261226/usb.log)和[取证计数](target/usb-20261226/gpu.log)。计数列依次是选机后毫秒、累计解码帧、定格、接管、累计绘制回调。图片已裁剪，仍仅供本机查看。
 
+## M0.3 测量工具与未测项 · 2026-12-26
+
+新增离线结果处理工具 `desktop/perf_report.py`，把 `touchweave.perf.v1` 样本按旧/新、USB/无线、冷/暖/首装分组，输出有效样本数、失败数、中位数、P95、PERF-03 预算检查、同条件新旧差值、30 分钟动态画面检查（持续时长、源规格、序列覆盖与实际呈现、接收/解码/呈现/丢帧、资源、延迟/积压趋势、残留触点/隧道）以及缺组、缺基准和降档清单。`verify.py` 增加 `--suite-out` / `--report`，校验首次/首页/解码必要字段与 `-n > 0`，单次探针失败写入 `failures` 后继续并返回非零；离线探针样本固定标记 `offline_probe`，只作预实验整理，不计入 T39/T42 验收。`desktop/tests/test_perf_report.py` 的 27 项合成夹具测试在 Python 3.8 与 3.14 下通过；完整可运行示例见 `desktop/tests/fixtures/synthetic-example.json`（`synthetic=true`，不可验收）。用既有离线探针数据回放可得到预实验分组，`--strict` 返回 1，验收状态为 `untested` 且 `acceptance_eligible=false`。本轮改动限于独立 Python 工具、`verify.py` 适配、测试与文档，未改动 Rust 会话、输入或 `main.rs` 入口，不影响失焦/停用/重新接管的事件释放语义。
+
+仍未测：交互式正常桌面的 T39/T42 冷启动、热启动、首装、USB 与无线分组（每组至少 20 个有效样本）、同机同源旧版对照、2400×1080 60 fps 持续 30 分钟动态呈现、按键到手机与手机到桌面的统一时钟/高速相机延迟、硬解与降档、CPU/GPU/内存/缓存与残留隧道实测。本环境无前台桌面和可用旧版基线，未操作手机；合成夹具满足阈值不代表真机通过。上述缺口需在具备交互桌面与目标手机的环境按 `README.md`「性能测量与结果处理」步骤补测。
+
 ## 仍待验证
 
 1. 交互式桌面确认中文输入法候选、实体 Alt 短按、预览焦点、全屏、失焦停止与缩放。当前 Alt 依赖帧内修饰键状态，快速点按可能遗漏。连接阶段取消可能等待 ADB 子命令超时。
@@ -59,7 +65,7 @@ Windows 10 x64 远程桌面会话断开，POCO F2 Pro（lmi，Android 10）横�
 ### 环境、构建与操作
 
 - 环境：Windows 10 x64，当前桌面会话断开，未连接或操作手机；Rust 1.101.0 release；离线 GPU 回读使用 wgpu Vulkan；FFmpeg 8 仅用于既有回环视频用例。
-- 构建：基线 `5831591` 加本议题改动。`cargo test --locked --release --manifest-path desktop/Cargo.toml -- --include-ignored` 共 26 项通过；串行复测加 `--test-threads=1` 获得下表时长。`cargo clippy --locked --release --manifest-path desktop/Cargo.toml --all-targets -- -D warnings` 与 `cargo fmt` 通过。
+- 构建：基线 `5831591` 加本议题改动，本议题提交时全套 26 项通过；合并集成分支后全套 62 项（单元 41、集成 8、合成 13）通过。`cargo test --locked --release --manifest-path desktop/Cargo.toml -- --include-ignored`；串行复测加 `--test-threads=1` 获得下表时长。`cargo clippy --locked --release --manifest-path desktop/Cargo.toml --all-targets -- -D warnings` 与 `cargo fmt` 通过。
 - 合成入口：本机回环 TCP 双通道、伪首帧、可阻塞/可控放行的写入端、可控延迟门与长命令子进程（`ping -n 30` 模拟阻塞 ADB）；测试目录使用不存在的隔离路径，不调用真实 ADB 设备操作。`wait_background` 在窗口关闭后最多等待 10 s 以覆盖最坏路径（短转发 2 s、按唯一 socket 名查列 2 s、移除自有转发 2 s、删除远端文件 2 s），返回值超时会向标准错误报告；正常路径立即返回。
 - 计时口径：下表微秒/毫秒是测试线程用 `Instant` 包住 `Session` 的 `Drop`、`stop`、`cancel` 调用或从取消/停止请求到清理完成（`Shared.done`）测得的耗时；不是实际交互窗口的返回/绘制耗时，后者因桌面断开未测。清理耗时从取消、停止或 Drop 之前起算，包含对端读取与线程收尾，不把读取 EOF 之后的尾段当总耗时。
 

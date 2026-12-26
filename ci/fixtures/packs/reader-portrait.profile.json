@@ -1,0 +1,42 @@
+{
+  "format": "touchweave",
+  "schema": 1,
+  "kind": "profile",
+  "id": "reader-portrait-synth",
+  "revision": 1,
+  "name": "竖屏阅读器（合成）",
+  "modules": [
+    {
+      "id": "previous",
+      "type": "contact@1",
+      "label": "上一页",
+      "enabled": true,
+      "params": {}
+    },
+    {
+      "id": "next",
+      "type": "contact@1",
+      "label": "下一页",
+      "enabled": true,
+      "params": {}
+    }
+  ],
+  "bindings": {
+    "previous.press": "mouse:X1",
+    "next.press": "mouse:X2"
+  },
+  "frame": {
+    "orientation": "portrait",
+    "aspect": 0.5625
+  },
+  "targets": {
+    "previous.point": [
+      0.5,
+      0.82
+    ],
+    "next.point": [
+      0.5,
+      0.18
+    ]
+  }
+}

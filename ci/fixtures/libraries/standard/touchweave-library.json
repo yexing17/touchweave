@@ -1,0 +1,372 @@
+{
+  "format": "touchweave-local",
+  "schema": 1,
+  "profiles": [
+    {
+      "localId": "qqspeed-six-synth",
+      "public": {
+        "id": "qqspeed-six-synth",
+        "revision": 1,
+        "name": "经典 QWE 六点（合成）",
+        "modules": [
+          {
+            "id": "steer",
+            "type": "axisPair@1",
+            "label": "转向",
+            "enabled": true,
+            "params": {
+              "mode": "modified"
+            }
+          },
+          {
+            "id": "drift",
+            "type": "contact@1",
+            "label": "漂移",
+            "enabled": true,
+            "params": {}
+          },
+          {
+            "id": "nitro",
+            "type": "contact@1",
+            "label": "氮气",
+            "enabled": true,
+            "params": {}
+          },
+          {
+            "id": "boost",
+            "type": "contact@1",
+            "label": "小喷",
+            "enabled": true,
+            "params": {}
+          },
+          {
+            "id": "brake",
+            "type": "contact@1",
+            "label": "刹车",
+            "enabled": true,
+            "params": {}
+          },
+          {
+            "id": "hold",
+            "type": "state@1",
+            "label": "持续按住",
+            "enabled": true,
+            "params": {}
+          }
+        ],
+        "bindings": {
+          "steer.first": "keyboard:Left",
+          "steer.second": "keyboard:Right",
+          "steer.modifier": "keyboard:Space",
+          "drift.press": "keyboard:Q",
+          "nitro.press": "keyboard:E",
+          "boost.press": "keyboard:Up",
+          "brake.press": "keyboard:Down",
+          "hold.press": "keyboard:W"
+        },
+        "frame": {
+          "orientation": "landscape",
+          "aspect": 2.222222
+        },
+        "targets": {
+          "steer.first": [
+            0.09,
+            0.82
+          ],
+          "steer.second": [
+            0.21,
+            0.82
+          ],
+          "drift.point": [
+            0.89,
+            0.8
+          ],
+          "nitro.point": [
+            0.72,
+            0.5
+          ],
+          "boost.point": [
+            0.8,
+            0.65
+          ],
+          "brake.point": [
+            0.32,
+            0.82
+          ]
+        }
+      },
+      "personal": {
+        "bindings": {
+          "drift.press": "keyboard:Z"
+        },
+        "enabled": {
+          "hold": true
+        },
+        "labels": {
+          "steer": "转向（个人）"
+        },
+        "params": {
+          "steer": {
+            "mode": "slide"
+          }
+        }
+      },
+      "calibrations": [
+        {
+          "deviceKey": "SYNTHETIC-DEVICE-STANDARD-6",
+          "orientation": "landscape",
+          "content": [
+            0,
+            0,
+            2400,
+            1080
+          ],
+          "referenceAspect": 2.222222,
+          "targets": {
+            "steer.first": {
+              "u": 0.09,
+              "v": 0.82,
+              "x": 216,
+              "y": 885,
+              "confirmed": true
+            },
+            "steer.second": {
+              "u": 0.21,
+              "v": 0.82,
+              "x": 504,
+              "y": 885,
+              "confirmed": true
+            },
+            "drift.point": {
+              "u": 0.89,
+              "v": 0.8,
+              "x": 2135,
+              "y": 863,
+              "confirmed": true
+            },
+            "nitro.point": {
+              "u": 0.72,
+              "v": 0.5,
+              "x": 1727,
+              "y": 540,
+              "confirmed": true
+            },
+            "boost.point": {
+              "u": 0.8,
+              "v": 0.65,
+              "x": 1919,
+              "y": 701,
+              "confirmed": true
+            },
+            "brake.point": {
+              "u": 0.32,
+              "v": 0.82,
+              "x": 768,
+              "y": 885,
+              "confirmed": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "localId": "qqspeed-eight-synth",
+      "public": {
+        "id": "qqspeed-eight-synth",
+        "revision": 1,
+        "name": "经典 QWE 八点（合成）",
+        "modules": [
+          {
+            "id": "steer",
+            "type": "axisPair@1",
+            "label": "转向",
+            "enabled": true,
+            "params": {
+              "mode": "modified"
+            }
+          },
+          {
+            "id": "drift",
+            "type": "contact@1",
+            "label": "漂移",
+            "enabled": true,
+            "params": {}
+          },
+          {
+            "id": "nitro",
+            "type": "contact@1",
+            "label": "氮气",
+            "enabled": true,
+            "params": {}
+          },
+          {
+            "id": "boost",
+            "type": "contact@1",
+            "label": "小喷",
+            "enabled": true,
+            "params": {}
+          },
+          {
+            "id": "brake",
+            "type": "contact@1",
+            "label": "刹车",
+            "enabled": true,
+            "params": {}
+          },
+          {
+            "id": "reset",
+            "type": "contact@1",
+            "label": "复位",
+            "enabled": true,
+            "params": {}
+          },
+          {
+            "id": "skill",
+            "type": "contact@1",
+            "label": "技能",
+            "enabled": true,
+            "params": {}
+          },
+          {
+            "id": "hold",
+            "type": "state@1",
+            "label": "持续按住",
+            "enabled": true,
+            "params": {}
+          }
+        ],
+        "bindings": {
+          "steer.first": "keyboard:Left",
+          "steer.second": "keyboard:Right",
+          "steer.modifier": "keyboard:Space",
+          "drift.press": "keyboard:Q",
+          "nitro.press": "keyboard:E",
+          "boost.press": "keyboard:Up",
+          "brake.press": "keyboard:Down",
+          "reset.press": "keyboard:R",
+          "skill.press": "keyboard:Menu",
+          "hold.press": "keyboard:W"
+        },
+        "frame": {
+          "orientation": "landscape",
+          "aspect": 2.222222
+        },
+        "targets": {
+          "steer.first": [
+            0.14,
+            0.79
+          ],
+          "steer.second": [
+            0.26,
+            0.79
+          ],
+          "drift.point": [
+            0.84,
+            0.76
+          ],
+          "nitro.point": [
+            0.82,
+            0.55
+          ],
+          "boost.point": [
+            0.74,
+            0.64
+          ],
+          "brake.point": [
+            0.74,
+            0.85
+          ],
+          "reset.point": [
+            0.1,
+            0.49
+          ],
+          "skill.point": [
+            0.69,
+            0.76
+          ]
+        }
+      },
+      "personal": {
+        "bindings": {
+          "hold.press": "keyboard:X"
+        },
+        "enabled": {},
+        "labels": {
+          "skill": "技能（个人）"
+        },
+        "params": {}
+      },
+      "calibrations": [
+        {
+          "deviceKey": "SYNTHETIC-DEVICE-STANDARD-8",
+          "orientation": "landscape",
+          "content": [
+            0,
+            0,
+            2400,
+            1080
+          ],
+          "referenceAspect": 2.222222,
+          "targets": {
+            "steer.first": {
+              "u": 0.14,
+              "v": 0.79,
+              "x": 336,
+              "y": 852,
+              "confirmed": true
+            },
+            "steer.second": {
+              "u": 0.26,
+              "v": 0.79,
+              "x": 624,
+              "y": 852,
+              "confirmed": true
+            },
+            "drift.point": {
+              "u": 0.84,
+              "v": 0.76,
+              "x": 2015,
+              "y": 820,
+              "confirmed": true
+            },
+            "nitro.point": {
+              "u": 0.82,
+              "v": 0.55,
+              "x": 1967,
+              "y": 593,
+              "confirmed": true
+            },
+            "boost.point": {
+              "u": 0.74,
+              "v": 0.64,
+              "x": 1775,
+              "y": 691,
+              "confirmed": true
+            },
+            "brake.point": {
+              "u": 0.74,
+              "v": 0.85,
+              "x": 1775,
+              "y": 917,
+              "confirmed": true
+            },
+            "reset.point": {
+              "u": 0.1,
+              "v": 0.49,
+              "x": 240,
+              "y": 529,
+              "confirmed": true
+            },
+            "skill.point": {
+              "u": 0.69,
+              "v": 0.76,
+              "x": 1655,
+              "y": 820,
+              "confirmed": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

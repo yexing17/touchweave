@@ -1,15 +1,21 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod adb;
+mod alt;
 mod input;
 mod paint;
 mod protocol;
 mod session;
 mod video;
 
+#[cfg(test)]
+mod input_tests;
+
+use alt::{install_alt_hook, AltCapture, AltEdge};
 use eframe::egui::{
     self, vec2, Align2, Button, Color32, FontId, Key, Rect, RichText, Sense, Stroke,
 };
 use input::{Button as Bind, Input, BUTTONS, DEFAULTS};
+use protocol::Touch;
 use session::Session;
 use std::{
     collections::HashSet,
@@ -22,6 +28,73 @@ const BLUE: Color32 = Color32::from_rgb(42, 103, 230);
 const INK: Color32 = Color32::from_rgb(24, 37, 61);
 const MUTED: Color32 = Color32::from_rgb(81, 98, 125);
 const BG: Color32 = Color32::from_rgb(241, 245, 250);
+
+fn stop_requested(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.key_pressed(Key::Escape)
+            || i.key_pressed(Key::F12)
+            || i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::WindowFocused(false)))
+    })
+}
+
+fn arm_blocked(ctx: &egui::Context) -> HashSet<Bind> {
+    ctx.input(|i| {
+        let mut keys: HashSet<_> = i.keys_down.iter().filter_map(|k| Bind::key(*k)).collect();
+        if i.modifiers.alt {
+            keys.insert(Bind::Alt);
+        }
+        keys
+    })
+}
+
+fn dispatch_frame(
+    input: &mut Input,
+    ctx: &egui::Context,
+    alt_edges: &[AltEdge],
+    alt_authoritative: bool,
+    size: [u32; 2],
+    layout: &[[f32; 2]; 8],
+) -> Vec<Touch> {
+    ctx.input(|i| {
+        let mut out = Vec::new();
+        let mut edge = 0;
+        let mut keys = 0;
+        for event in &i.events {
+            if let egui::Event::Key {
+                key,
+                pressed,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            {
+                if !alt_authoritative {
+                    out.extend(input.change(Bind::Alt, modifiers.alt, size, layout));
+                }
+                if let Some(b) = Bind::key(*key) {
+                    while edge < alt_edges.len() && alt_edges[edge].after_keys <= keys {
+                        let down = alt_edges[edge].down;
+                        out.extend(input.change(Bind::Alt, down, size, layout));
+                        edge += 1;
+                    }
+                    keys += 1;
+                    if !*repeat {
+                        out.extend(input.change(b, *pressed, size, layout));
+                    }
+                }
+            }
+        }
+        while edge < alt_edges.len() {
+            let down = alt_edges[edge].down;
+            out.extend(input.change(Bind::Alt, down, size, layout));
+            edge += 1;
+        }
+        out.extend(input.change(Bind::Alt, i.modifiers.alt, size, layout));
+        out
+    })
+}
 fn main() -> eframe::Result {
     let boot = Instant::now();
     let dir = std::env::current_exe()
@@ -61,13 +134,15 @@ fn main() -> eframe::Result {
     let probe = args.get(1).is_some_and(|v| v == "--probe");
     let smoke = probe || args.get(1).is_some_and(|v| v == "--smoke");
     let offline = smoke || args.get(1).is_some_and(|v| v == "--offline");
-    let opts = eframe::NativeOptions {
+    let alt = AltCapture::new();
+    let mut opts = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1110., 680.])
             .with_min_inner_size([720., 470.]),
         ..Default::default()
     };
+    install_alt_hook(&mut opts, alt.clone());
     let result = eframe::run_native(
         "TouchWeave  ·  M0",
         opts,
@@ -87,6 +162,7 @@ fn main() -> eframe::Result {
                 session: None,
                 draining: Vec::new(),
                 input: Input::default(),
+                alt,
                 layout: DEFAULTS,
                 epoch: 0,
                 frame: None,
@@ -139,13 +215,6 @@ fn style(ctx: &egui::Context) {
         s.text_styles
             .insert(egui::TextStyle::Button, FontId::proportional(15.));
     });
-}
-fn stop_requested(i: &egui::InputState) -> bool {
-    i.key_pressed(Key::Escape)
-        || i.key_pressed(Key::F12)
-        || i.events
-            .iter()
-            .any(|e| matches!(e, egui::Event::WindowFocused(false)))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Interrupt {
@@ -201,6 +270,7 @@ struct Desktop {
     session: Option<Session>,
     draining: Vec<session::SessionWatch>,
     input: Input,
+    alt: AltCapture,
     layout: [[f32; 2]; 8],
     epoch: u64,
     frame: Option<Arc<video::Frame>>,
@@ -278,6 +348,7 @@ impl Desktop {
         ctx.request_repaint();
     }
     fn stop(&mut self) {
+        self.alt.stop();
         let was_armed = self.input.armed();
         let _ = self.input.stop();
         if was_armed {
@@ -399,9 +470,9 @@ impl Desktop {
             });
         });
     }
-    fn send(&mut self, b: Bind, down: bool) {
-        if let (Some(frame), Some(s)) = (&self.frame, &self.session) {
-            for t in self.input.change(b, down, frame.size, &self.layout) {
+    fn emit(&mut self, touches: Vec<Touch>) {
+        if let Some(s) = &self.session {
+            for t in touches {
                 s.send(self.epoch, t);
                 self.note = format!("#{:02}  {:?}    {}, {}", t.id, t.action, t.xy[0], t.xy[1]);
             }
@@ -416,6 +487,7 @@ impl Desktop {
         let (epoch, latest, count, error) = s.snapshot();
         let elapsed = s.start.elapsed();
         if self.epoch != epoch || error.is_some() {
+            self.alt.stop();
             if self.input.armed() && error.is_none() {
                 self.session.as_ref().unwrap().invalidate();
                 self.input.stop();
@@ -433,7 +505,7 @@ impl Desktop {
             self.frame = latest;
         }
         let focused = ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
-        let stop = ctx.input(stop_requested);
+        let stop = stop_requested(&ctx);
         let shown = self.frame_shown.load(std::sync::atomic::Ordering::Acquire);
         let mut pending_cancel = false;
         match interrupt_action(stop, focused, shown) {
@@ -553,6 +625,7 @@ impl Desktop {
             });
         }
         let space = ui.available_size() - vec2(0., 74.);
+        let size = frame.size;
         let [w, h] = frame.size.map(|n| n as f32);
         let scale = (space.x / w).min(space.y / h);
         let (area, response) = ui.allocate_exact_size(space, Sense::click());
@@ -637,36 +710,23 @@ impl Desktop {
             && !self.input.armed()
             && (take || (response.has_focus() && fresh_enter && self.previous_focus))
         {
-            let blocked = ctx.input(|i| {
-                let mut keys: HashSet<_> =
-                    i.keys_down.iter().filter_map(|k| Bind::key(*k)).collect();
-                if i.modifiers.alt {
-                    keys.insert(Bind::Alt);
-                }
-                keys
-            });
+            let blocked = arm_blocked(&ctx);
+            self.alt.begin();
             self.input.arm(blocked);
             response.request_focus();
             self.note.clear();
         } else if self.input.armed() {
-            for e in events {
-                if let egui::Event::Key {
-                    key,
-                    pressed,
-                    repeat,
-                    modifiers,
-                    ..
-                } = e
-                {
-                    self.send(Bind::Alt, modifiers.alt);
-                    if !repeat {
-                        if let Some(b) = Bind::key(key) {
-                            self.send(b, pressed);
-                        }
-                    }
-                }
-            }
-            self.send(Bind::Alt, ctx.input(|i| i.modifiers.alt));
+            let alt_edges = self.alt.drain();
+            let touches = dispatch_frame(
+                &mut self.input,
+                &ctx,
+                &alt_edges,
+                self.alt.authoritative(),
+                size,
+                &self.layout,
+            );
+            self.alt.finish();
+            self.emit(touches);
         }
         self.previous_focus = response.has_focus();
         self.frames = count;
@@ -791,14 +851,14 @@ fn focus_loss_and_preview_state_gate_takeover() {
     use egui::{Event, RawInput};
     let ctx = egui::Context::default();
     let mut stop = false;
-    let _ = ctx.run(RawInput::default(), |ctx| stop = ctx.input(stop_requested));
+    let _ = ctx.run(RawInput::default(), |ctx| stop = stop_requested(ctx));
     assert!(!stop);
     let _ = ctx.run(
         RawInput {
             events: vec![Event::WindowFocused(false)],
             ..Default::default()
         },
-        |ctx| stop = ctx.input(stop_requested),
+        |ctx| stop = stop_requested(ctx),
     );
     assert!(stop, "focus loss must stop input");
     let _ = ctx.run(
@@ -806,7 +866,7 @@ fn focus_loss_and_preview_state_gate_takeover() {
             events: vec![Event::WindowFocused(true)],
             ..Default::default()
         },
-        |ctx| stop = ctx.input(stop_requested),
+        |ctx| stop = stop_requested(ctx),
     );
     assert!(!stop, "focus gain must not replay input");
     for key in [egui::Key::Escape, egui::Key::F12] {
@@ -821,7 +881,7 @@ fn focus_loss_and_preview_state_gate_takeover() {
                 }],
                 ..Default::default()
             },
-            |ctx| stop = ctx.input(stop_requested),
+            |ctx| stop = stop_requested(ctx),
         );
         assert!(stop, "{key:?} must stop input");
     }
