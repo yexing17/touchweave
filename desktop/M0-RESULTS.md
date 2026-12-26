@@ -65,7 +65,7 @@ Windows 10 x64 远程桌面会话断开，POCO F2 Pro（lmi，Android 10）横�
 ### 环境、构建与操作
 
 - 环境：Windows 10 x64，当前桌面会话断开，未连接或操作手机；Rust 1.101.0 release；离线 GPU 回读使用 wgpu Vulkan；FFmpeg 8 仅用于既有回环视频用例。
-- 构建：基线 `5831591` 加本议题改动，本议题提交时全套 26 项通过；合并集成分支后全套 62 项（单元 41、集成 8、合成 13）通过。`cargo test --locked --release --manifest-path desktop/Cargo.toml -- --include-ignored`；串行复测加 `--test-threads=1` 获得下表时长。`cargo clippy --locked --release --manifest-path desktop/Cargo.toml --all-targets -- -D warnings` 与 `cargo fmt` 通过。
+- 构建：基线 `5831591` 加本议题改动，本议题提交时全套 26 项通过；合并集成分支后全套 65 项（单元 44、集成 8、合成 13）通过。`cargo test --locked --release --manifest-path desktop/Cargo.toml -- --include-ignored`；串行复测加 `--test-threads=1` 获得下表时长。`cargo clippy --locked --release --manifest-path desktop/Cargo.toml --all-targets -- -D warnings` 与 `cargo fmt` 通过。
 - 合成入口：本机回环 TCP 双通道、伪首帧、可阻塞/可控放行的写入端、可控延迟门与长命令子进程（`ping -n 30` 模拟阻塞 ADB）；测试目录使用不存在的隔离路径，不调用真实 ADB 设备操作。`wait_background` 在窗口关闭后最多等待 10 s 以覆盖最坏路径（短转发 2 s、按唯一 socket 名查列 2 s、移除自有转发 2 s、删除远端文件 2 s），返回值超时会向标准错误报告；正常路径立即返回。
 - 计时口径：下表微秒/毫秒是测试线程用 `Instant` 包住 `Session` 的 `Drop`、`stop`、`cancel` 调用或从取消/停止请求到清理完成（`Shared.done`）测得的耗时；不是实际交互窗口的返回/绘制耗时，后者因桌面断开未测。清理耗时从取消、停止或 Drop 之前起算，包含对端读取与线程收尾，不把读取 EOF 之后的尾段当总耗时。
 

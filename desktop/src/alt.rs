@@ -30,14 +30,14 @@ impl AltCapture {
             hooked: cfg!(windows),
         }
     }
-    fn record_alt(&self, down: bool) {
+    pub(crate) fn record_alt(&self, down: bool) {
         if self.armed.load(Ordering::Acquire) {
             let mut buf = self.buffer.lock().unwrap();
             let after_keys = buf.keys_seen;
             buf.pending.push(AltEdge { after_keys, down });
         }
     }
-    fn record_key(&self) {
+    pub(crate) fn record_key(&self) {
         if self.armed.load(Ordering::Acquire) {
             self.buffer.lock().unwrap().keys_seen += 1;
         }
@@ -75,23 +75,27 @@ impl AltCapture {
 }
 
 #[cfg(any(windows, test))]
-const WM_KEYDOWN: u32 = 0x0100;
+pub(crate) const WM_KEYDOWN: u32 = 0x0100;
 #[cfg(any(windows, test))]
-const WM_KEYUP: u32 = 0x0101;
+pub(crate) const WM_KEYUP: u32 = 0x0101;
 #[cfg(any(windows, test))]
-const WM_SYSKEYDOWN: u32 = 0x0104;
+pub(crate) const WM_SYSKEYDOWN: u32 = 0x0104;
 #[cfg(any(windows, test))]
-const WM_SYSKEYUP: u32 = 0x0105;
+pub(crate) const WM_SYSKEYUP: u32 = 0x0105;
 
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CaptureSignal {
+pub(crate) enum CaptureSignal {
     Alt(bool),
     BoundKey,
 }
 
 #[cfg(any(windows, test))]
-fn key_signal_from_parts(message: u32, wparam: usize, lparam: isize) -> Option<CaptureSignal> {
+pub(crate) fn key_signal_from_parts(
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+) -> Option<CaptureSignal> {
     let down = match message {
         WM_KEYDOWN | WM_SYSKEYDOWN => true,
         WM_KEYUP | WM_SYSKEYUP => false,
@@ -127,9 +131,42 @@ struct WinMsg {
 }
 
 #[cfg(windows)]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetActiveWindow() -> *mut std::ffi::c_void;
+    fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, process_id: *mut u32) -> u32;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcessId() -> u32;
+    fn GetCurrentThreadId() -> u32;
+}
+
+#[cfg(windows)]
+fn own_window(hwnd: *mut std::ffi::c_void) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    // Safety: winit passes a live Win32 MSG; this only queries window/process identity.
+    unsafe {
+        if GetActiveWindow() != hwnd {
+            return false;
+        }
+        let thread = GetWindowThreadProcessId(hwnd, &mut pid);
+        thread != 0 && thread == GetCurrentThreadId() && pid == GetCurrentProcessId()
+    }
+}
+
+#[cfg(windows)]
 fn key_signal_from_msg(ptr: *const std::ffi::c_void) -> Option<CaptureSignal> {
     // Safety: winit passes a valid Win32 MSG pointer for the duration of the hook call.
     let msg = unsafe { &*(ptr as *const WinMsg) };
+    if !own_window(msg.hwnd) {
+        return None;
+    }
     key_signal_from_parts(msg.message, msg.w_param, msg.l_param)
 }
 
