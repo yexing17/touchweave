@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod adb;
 mod alt;
+mod diag;
 mod input;
 mod paint;
 mod protocol;
@@ -97,13 +98,16 @@ fn dispatch_frame(
     })
 }
 fn main() -> eframe::Result {
+    let args: Vec<_> = std::env::args_os().collect();
+    if diag::is_cli_invocation(&args) {
+        std::process::exit(diag::run_cli(&args[1..]));
+    }
     let boot = Instant::now();
     let dir = std::env::current_exe()
         .unwrap()
         .parent()
         .unwrap()
         .to_owned();
-    let args: Vec<_> = std::env::args_os().collect();
     if args.get(1).is_some_and(|v| v == "--bench") {
         let path = args
             .get(2)
@@ -132,9 +136,29 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    let diag_launch = match diag::parse_gui_args(&args) {
+        Ok(launch) => launch,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
     let probe = args.get(1).is_some_and(|v| v == "--probe");
     let smoke = probe || args.get(1).is_some_and(|v| v == "--smoke");
-    let offline = smoke || args.get(1).is_some_and(|v| v == "--offline");
+    let offline = smoke
+        || args.get(1).is_some_and(|v| v == "--offline")
+        || diag_launch.as_ref().is_some_and(|l| l.offline);
+    let diag_wake = diag_launch.as_ref().map(|_| diag::WakeHandle::new());
+    let diag_runtime = match (&diag_launch, &diag_wake) {
+        (Some(launch), Some(wake)) => match diag::Runtime::start(&launch.session, wake.clone()) {
+            Ok(runtime) => Some(runtime),
+            Err(e) => {
+                eprintln!("diagnostics: {e}");
+                std::process::exit(1);
+            }
+        },
+        _ => None,
+    };
     let alt = AltCapture::new();
     let mut opts = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -148,6 +172,10 @@ fn main() -> eframe::Result {
         "TouchWeave  ·  M0",
         opts,
         Box::new(move |cc| {
+            if let Some(wake) = diag_wake {
+                let ctx = cc.egui_ctx.clone();
+                wake.set(move || ctx.request_repaint());
+            }
             style(&cc.egui_ctx);
             let state = cc.wgpu_render_state.clone().ok_or("需要 wgpu")?;
             Ok(Box::new(Desktop {
@@ -188,6 +216,10 @@ fn main() -> eframe::Result {
                 usb_bitrate: VideoBitrate::DEFAULT_USB,
                 wifi_bitrate: VideoBitrate::DEFAULT_WIFI,
                 quality_open: false,
+                diag: diag_runtime,
+                diag_generation: 0,
+                diag_current: None,
+                diag_bitrate_mbps: None,
             }))
         }),
     );
@@ -413,6 +445,10 @@ struct Desktop {
     usb_bitrate: VideoBitrate,
     wifi_bitrate: VideoBitrate,
     quality_open: bool,
+    diag: Option<diag::Runtime>,
+    diag_generation: u64,
+    diag_current: Option<diag::DeviceEntry>,
+    diag_bitrate_mbps: Option<u32>,
 }
 impl Desktop {
     fn discover(&mut self, ctx: &egui::Context) {
@@ -481,6 +517,12 @@ impl Desktop {
         let bitrate = d.as_ref().map_or(VideoBitrate::Mbps8, |d| {
             bitrate_for(d.usb, self.usb_bitrate, self.wifi_bitrate)
         });
+        self.diag_generation = self.diag_generation.saturating_add(1);
+        self.diag_current = Some(match &d {
+            Some(device) => diag::DeviceEntry::new(device.transport, &device.status, device.usb),
+            None => diag::DeviceEntry::demo(),
+        });
+        self.diag_bitrate_mbps = Some(bitrate.mbps());
         self.session = Some(Session::start(ctx.clone(), self.dir.clone(), d, bitrate));
         self.draining.retain(|watch| !watch.finished());
         ctx.request_repaint();
@@ -954,6 +996,151 @@ impl Desktop {
         );
     }
 }
+
+struct DiagHost<'a> {
+    desktop: &'a mut Desktop,
+    ctx: &'a egui::Context,
+}
+
+impl diag::Host for DiagHost<'_> {
+    fn snapshot(&mut self) -> diag::Snapshot {
+        let active = self.desktop.session.is_some();
+        let (epoch, count, error) = match &self.desktop.session {
+            Some(session) => {
+                let (epoch, _, count, error) = session.snapshot();
+                (epoch, count, error)
+            }
+            None => (0, 0, None),
+        };
+        let (width, height) = self
+            .desktop
+            .frame
+            .as_ref()
+            .map_or((None, None), |f| (Some(f.size[0]), Some(f.size[1])));
+        let frame_shown = active
+            && self
+                .desktop
+                .frame_shown
+                .load(std::sync::atomic::Ordering::Acquire);
+        let displayed_frame_ready = diag::displayed_frame_ready(
+            active,
+            self.desktop.frame.is_some(),
+            self.desktop.frame_seq,
+            frame_shown,
+            self.desktop.paint_stats.last_seq(),
+        );
+        let state = diag::session_state(
+            active,
+            error.is_some(),
+            self.desktop.input.armed(),
+            self.desktop.frozen,
+        );
+        diag::Snapshot {
+            offline: self.desktop.offline,
+            state,
+            generation: self.desktop.diag_generation,
+            current_device: if active {
+                self.desktop.diag_current.clone()
+            } else {
+                None
+            },
+            bitrate_mbps: if active {
+                self.desktop.diag_bitrate_mbps
+            } else {
+                None
+            },
+            session_active: active,
+            input_armed: self.desktop.input.armed(),
+            frozen: self.desktop.frozen,
+            video_epoch: epoch,
+            width: if active { width } else { None },
+            height: if active { height } else { None },
+            frame_seq: if active { self.desktop.frame_seq } else { 0 },
+            decoded_frames: if active { count } else { 0 },
+            painted_frames: if active {
+                self.desktop.paint_stats.painted()
+            } else {
+                0
+            },
+            skipped_frames: if active {
+                self.desktop.paint_stats.skipped()
+            } else {
+                0
+            },
+            frame_shown,
+            displayed_frame_ready,
+            error,
+        }
+    }
+    fn devices(&mut self) -> Vec<diag::DeviceEntry> {
+        if self.desktop.offline {
+            return vec![diag::DeviceEntry::demo()];
+        }
+        self.desktop
+            .devices
+            .iter()
+            .map(|d| diag::DeviceEntry::new(d.transport, &d.status, d.usb))
+            .collect()
+    }
+    fn frame(&self) -> Option<diag::FrameView<'_>> {
+        let frame = self.desktop.frame.as_deref()?;
+        Some(diag::FrameView {
+            size: frame.size,
+            pts: frame.pts,
+            seq: self.desktop.frame_seq,
+            planes: [&frame.planes[0], &frame.planes[1], &frame.planes[2]],
+        })
+    }
+    fn select_target(&mut self, target: &str) -> Result<(), diag::CmdError> {
+        if target == diag::DEMO_TARGET {
+            if !self.desktop.offline {
+                return Err(diag::CmdError::new(
+                    "unknown_target",
+                    "offline demo is not listed",
+                ));
+            }
+            self.desktop.select(self.ctx, None);
+            return Ok(());
+        }
+        let matches: Vec<adb::Device> = self
+            .desktop
+            .devices
+            .iter()
+            .filter(|d| d.transport.to_string() == target && d.status == "device")
+            .cloned()
+            .collect();
+        if matches.is_empty() {
+            return Err(diag::CmdError::new(
+                "unknown_target",
+                "target is not in the current device list",
+            ));
+        }
+        if matches.len() > 1 {
+            return Err(diag::CmdError::new(
+                "ambiguous_target",
+                "target does not match exactly one listed device",
+            ));
+        }
+        self.desktop.select(self.ctx, Some(matches[0].clone()));
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<(), diag::CmdError> {
+        self.desktop.stop();
+        Ok(())
+    }
+    fn back(&mut self) -> Result<(), diag::CmdError> {
+        self.desktop.back();
+        self.ctx.request_repaint();
+        Ok(())
+    }
+    fn close(&mut self) -> Result<(), diag::CmdError> {
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        Ok(())
+    }
+    fn request_repaint_after(&self, delay: Duration) {
+        self.ctx.request_repaint_after(delay);
+    }
+}
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.stop();
@@ -961,6 +1148,14 @@ impl Drop for Desktop {
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        // Poll before this frame's video frame is installed and submitted for
+        // painting: at this point `frame` is the frame painted last pass, so
+        // capture can verify `last_seq == frame_seq` for the displayed image.
+        if let Some(mut runtime) = self.diag.take() {
+            let mut host = DiagHost { desktop: self, ctx };
+            runtime.poll(&mut host);
+            self.diag = Some(runtime);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(20))
             .show(ctx, |ui| {

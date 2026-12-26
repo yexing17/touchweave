@@ -173,6 +173,11 @@ impl PaintStats {
     pub fn skipped(&self) -> u64 {
         self.skipped.load(Ordering::Relaxed)
     }
+    /// Read-only sequence of the most recently drawn frame (0 before any paint,
+    /// `u64::MAX` after `restart()` until the next paint).
+    pub fn last_seq(&self) -> u64 {
+        self.last_seq.load(Ordering::Acquire)
+    }
 }
 pub struct VideoPaint {
     pub frame: Arc<Frame>,
