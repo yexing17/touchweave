@@ -162,16 +162,22 @@ def layer_compile(args, platform_info):
             else report_lib.failed_check("ci_report_tests", "CI 报告逻辑测试失败（退出码 %s）：%s" % (rc, short_reason(out)), duration_ms=dur)
         )
 
-        perf_test = REPO / "desktop" / "tests" / "test_perf_report.py"
-        if perf_test.is_file():
-            rc, out, dur = run_process([sys.executable, "-B", "-I", str(perf_test)], timeout=180)
-            checks.append(
-                report_lib.passed_check("python_perf_report_tests", duration_ms=dur)
-                if rc == 0
-                else report_lib.failed_check("python_perf_report_tests", "性能报告 Python 回归失败（退出码 %s）：%s" % (rc, short_reason(out)), duration_ms=dur)
+        py_tests = sorted((REPO / "desktop" / "tests").glob("test_*.py"))
+        if py_tests:
+            rc, out, dur = run_process(
+                [sys.executable, "-B", "-I", "-m", "unittest", "discover", "-s", "desktop/tests", "-p", "test_*.py"],
+                timeout=240,
             )
+            count_match = re.search(r"Ran\s+(\d+)\s+tests?", out)
+            count = int(count_match.group(1)) if count_match else 0
+            if rc == 0 and count > 0:
+                checks.append(report_lib.passed_check("python_desktop_tests", duration_ms=dur, tests=count))
+            elif rc == 0:
+                checks.append(report_lib.untested_check("python_desktop_tests", "desktop/tests 的 Python 测试发现数量为 0，未计为通过"))
+            else:
+                checks.append(report_lib.failed_check("python_desktop_tests", "desktop/tests Python 回归失败（退出码 %s）：%s" % (rc, short_reason(out)), duration_ms=dur))
         else:
-            checks.append(report_lib.untested_check("python_perf_report_tests", "desktop/tests/test_perf_report.py 未找到，未执行性能报告 Python 回归"))
+            checks.append(report_lib.untested_check("python_desktop_tests", "desktop/tests/test_*.py 未找到，未执行 Python 回归"))
 
         fmt_cmd = cargo_cmd("fmt", "--manifest-path", "desktop/Cargo.toml", "--all", "--", "--check")
         rc, out, dur = run_process(fmt_cmd, timeout=180)
@@ -225,7 +231,7 @@ def layer_compile(args, platform_info):
 def layer_unit(args, platform_info, loopback_selected):
     cmd = cargo_cmd(
         "test", "-j", "4", "--locked", "--release",
-        "--manifest-path", "desktop/Cargo.toml", "--bin", "touchweave-m0",
+        "--manifest-path", "desktop/Cargo.toml", "--bins",
         "--", "--test-threads=1",
     )
     rc, out, dur = run_process(cmd, timeout=900)
@@ -233,10 +239,9 @@ def layer_unit(args, platform_info, loopback_selected):
     checks = []
     deferred = []
     for item in parsed:
-        if item["status"] == report_lib.UNTESTED and item["name"].startswith("session::tests::"):
-            if loopback_selected:
-                deferred.append(item)
-                continue
+        if item["status"] == report_lib.UNTESTED and loopback_selected:
+            deferred.append(item)
+            continue
         checks.append(item)
     if rc != 0 and not any(c["status"] == report_lib.FAILED for c in checks):
         checks.append(report_lib.failed_check("unit_tests_exit", "cargo test 单元测试退出码 %s：%s" % (rc, short_reason(out))))
@@ -246,13 +251,32 @@ def layer_unit(args, platform_info, loopback_selected):
     return report_lib.make_layer("unit", "原生单元测试", checks), deferred
 
 
+def rust_integration_targets():
+    tests_dir = REPO / "desktop" / "tests"
+    if not tests_dir.is_dir():
+        return []
+    names = [path.stem for path in tests_dir.glob("*.rs") if path.is_file()]
+    for path in tests_dir.iterdir():
+        if path.is_dir() and not path.name.startswith(".") and (path / "main.rs").is_file():
+            names.append(path.name)
+    return sorted(set(names))
+
+
 def layer_synthetic(args, platform_info):
+    targets = rust_integration_targets()
+    if not targets:
+        reason = "desktop/tests 下没有发现 Rust 集成测试文件"
+        return report_lib.make_layer(
+            "synthetic", "合成协议、版本与组合键回归",
+            [report_lib.untested_check("rust_integration_tests", reason)], reason=reason,
+        )
     cmd = cargo_cmd(
         "test", "-j", "4", "--locked", "--release",
         "--manifest-path", "desktop/Cargo.toml",
-        "--test", "synthetic_ci", "--test", "service_version_ci",
-        "--", "--test-threads=1",
     )
+    for target in targets:
+        cmd.extend(["--test", target])
+    cmd.extend(["--", "--test-threads=1"])
     rc, out, dur = run_process(cmd, timeout=900)
     checks = report_lib.parse_cargo_test_output(out, rc)
     if rc != 0 and not checks:
@@ -277,15 +301,25 @@ def stage_deps_status():
     return stage, required, missing
 
 
-def layer_loopback(args, platform_info):
+def layer_loopback(args, platform_info, deferred_names=None):
+    if deferred_names is None:
+        expected_names = list(LOOPBACK_TESTS)
+    else:
+        expected_names = [c["name"] if isinstance(c, dict) else str(c) for c in deferred_names]
     stage, required, missing = stage_deps_status()
     if missing:
         reason = "requires staged FFmpeg libraries and demo.twv; missing: %s" % ", ".join(missing)
-        checks = [report_lib.untested_check(name, reason) for name in LOOPBACK_TESTS]
+        if not expected_names:
+            return report_lib.make_layer(
+                "loopback", "原生回环断线与首帧延迟",
+                [report_lib.untested_check("ignored_loopback_tests", "没有发现 ignored 回环测试")],
+                reason=reason,
+            )
+        checks = [report_lib.untested_check(name, reason) for name in expected_names]
         return report_lib.make_layer("loopback", "原生回环断线与首帧延迟", checks, reason=reason)
     cmd = cargo_cmd(
         "test", "-j", "4", "--locked", "--release",
-        "--manifest-path", "desktop/Cargo.toml", "--bin", "touchweave-m0",
+        "--manifest-path", "desktop/Cargo.toml", "--bins",
         "--", "--ignored", "--test-threads=1",
     )
     rc, out, dur = run_process(cmd, timeout=240)
@@ -294,14 +328,16 @@ def layer_loopback(args, platform_info):
     for item in parsed:
         by_name.setdefault(item["name"], item)
     checks = []
-    for name in LOOPBACK_TESTS:
+    for name in expected_names:
         if name in by_name:
             checks.append(by_name[name])
         else:
             checks.append(report_lib.failed_check(name, "已准备 FFmpeg/demo 依赖但 ignored 回环测试未运行（退出码 %s）：%s" % (rc, short_reason(out))))
     for name, item in by_name.items():
-        if name not in LOOPBACK_TESTS and name != "cargo test":
+        if name not in expected_names and name != "cargo test":
             checks.append(item)
+    if not checks:
+        checks.append(report_lib.untested_check("ignored_loopback_tests", "cargo test --ignored 没有发现测试"))
     if rc != 0 and not any(c["status"] == report_lib.FAILED for c in checks):
         checks.append(report_lib.failed_check("loopback_tests_exit", "回环测试退出码 %s：%s" % (rc, short_reason(out))))
     return report_lib.make_layer("loopback", "原生回环断线与首帧延迟", checks)
@@ -710,7 +746,8 @@ def main(argv=None):
         if "synthetic" in selected:
             layers.append(layer_synthetic(args, platform_info))
         if "loopback" in selected:
-            layers.append(layer_loopback(args, platform_info))
+            deferred_names = [c["name"] for c in deferred_unit_untested] if "unit" in selected else None
+            layers.append(layer_loopback(args, platform_info, deferred_names))
         if "legacy" in selected:
             layers.append(layer_legacy(args, platform_info))
         if "window" in selected:
