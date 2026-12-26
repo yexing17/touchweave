@@ -496,19 +496,30 @@ def layer_window(args, platform_info):
         checks.append(report_lib.untested_check("window_video_smoke", "首页窗口探针未通过，跳过离线视频窗口冒烟"))
     else:
         bundle = None
+        smoke_exe = None
         try:
-            release_digest = file_sha256(exe)
-            bundle = Path(tempfile.mkdtemp(prefix="touchweave-ci-window-"))
-            smoke_exe = bundle / exe.name
-            shutil.copy2(exe, smoke_exe)
-            for name in required:
-                shutil.copy2(stage / name, bundle / name)
-            if file_sha256(smoke_exe) != release_digest:
+            try:
+                release_digest = file_sha256(exe)
+                bundle = Path(tempfile.mkdtemp(prefix="touchweave-ci-window-"))
+                smoke_exe = bundle / exe.name
+                shutil.copy2(exe, smoke_exe)
+                for name in required:
+                    shutil.copy2(stage / name, bundle / name)
+                copied_digest = file_sha256(smoke_exe)
+            except OSError as exc:
                 checks.append(report_lib.untested_check(
                     "window_video_smoke",
-                    "当前 release 可执行文件在准备隔离副本时摘要不一致，未执行离线视频窗口冒烟",
+                    "无法准备隔离冒烟副本：%s" % short_reason(str(exc)),
                 ))
+                smoke_exe = None
             else:
+                if copied_digest != release_digest:
+                    checks.append(report_lib.untested_check(
+                        "window_video_smoke",
+                        "当前 release 可执行文件在准备隔离副本时摘要不一致，未执行离线视频窗口冒烟",
+                    ))
+                    smoke_exe = None
+            if smoke_exe is not None:
                 rc, out, dur = run_process([str(smoke_exe), "--smoke"], cwd=bundle, timeout=40)
                 ok = rc == 0 and "home_gpu_ms=" in out and "rendered=" in out
                 checks.append(
@@ -516,11 +527,6 @@ def layer_window(args, platform_info):
                     if ok
                     else report_lib.failed_check("window_video_smoke", "离线视频窗口冒烟失败（退出码 %s）：%s" % (rc, short_reason(out)), duration_ms=dur)
                 )
-        except OSError as exc:
-            checks.append(report_lib.untested_check(
-                "window_video_smoke",
-                "无法准备隔离冒烟副本：%s" % short_reason(str(exc)),
-            ))
         finally:
             if bundle is not None:
                 shutil.rmtree(bundle, ignore_errors=True)
