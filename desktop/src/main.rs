@@ -166,6 +166,13 @@ fn main() -> eframe::Result {
                 layout: DEFAULTS,
                 epoch: 0,
                 frame: None,
+                frame_seq: 0,
+                paint_stats: Arc::new(paint::PaintStats::default()),
+                stat_at: Instant::now(),
+                stat_decoded: 0,
+                stat_painted: 0,
+                stat_text: String::new(),
+                reset_stats: false,
                 frozen: false,
                 show_keys: true,
                 title: String::new(),
@@ -274,6 +281,13 @@ struct Desktop {
     layout: [[f32; 2]; 8],
     epoch: u64,
     frame: Option<Arc<video::Frame>>,
+    frame_seq: u64,
+    paint_stats: Arc<paint::PaintStats>,
+    stat_at: Instant,
+    stat_decoded: u64,
+    stat_painted: u64,
+    stat_text: String,
+    reset_stats: bool,
     frozen: bool,
     show_keys: bool,
     title: String,
@@ -337,6 +351,13 @@ impl Desktop {
         self.first = None;
         self.epoch = 0;
         self.frame = None;
+        self.frame_seq = 0;
+        self.paint_stats = Arc::new(paint::PaintStats::default());
+        self.stat_at = Instant::now();
+        self.stat_decoded = 0;
+        self.stat_painted = 0;
+        self.stat_text.clear();
+        self.reset_stats = false;
         self.frame_shown = Default::default();
         self.previous_focus = false;
         self.layout = DEFAULTS;
@@ -364,6 +385,7 @@ impl Desktop {
         }
         self.session.take();
         self.frame = None;
+        self.frame_seq = 0;
         self.note.clear();
         self.devices.clear();
         self.last_scan = None;
@@ -486,6 +508,15 @@ impl Desktop {
         let demo = s.demo;
         let (epoch, latest, count, error) = s.snapshot();
         let elapsed = s.start.elapsed();
+        if self.reset_stats {
+            self.reset_stats = false;
+            self.paint_stats.restart();
+            self.frame_seq = 0;
+            self.stat_at = Instant::now();
+            self.stat_decoded = count;
+            self.stat_painted = 0;
+            self.stat_text.clear();
+        }
         if self.epoch != epoch || error.is_some() {
             self.alt.stop();
             if self.input.armed() && error.is_none() {
@@ -496,12 +527,16 @@ impl Desktop {
             }
             self.input.stop();
             self.frame = None;
+            self.frame_seq = 0;
             self.frozen = false;
             self.frame_shown = Default::default();
             self.epoch = epoch;
             self.first = None;
         }
         if !self.frozen {
+            if latest.is_some() {
+                self.frame_seq = count;
+            }
             self.frame = latest;
         }
         let focused = ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
@@ -526,6 +561,7 @@ impl Desktop {
         let (count, error) = if pending_cancel {
             self.input.stop();
             self.frame = None;
+            self.frame_seq = 0;
             self.frozen = false;
             self.frame_shown = Default::default();
             self.first = None;
@@ -580,8 +616,12 @@ impl Desktop {
                     .clicked()
                     && self.frame.is_some()
                 {
+                    let was_frozen = self.frozen;
                     self.stop();
                     self.frozen = !self.frozen;
+                    if was_frozen {
+                        self.reset_stats = true;
+                    }
                     self.show_keys = true;
                 }
                 if ui
@@ -624,7 +664,7 @@ impl Desktop {
                 ui.label("拖动键帽调整位置，本次预览有效");
             });
         }
-        let space = ui.available_size() - vec2(0., 74.);
+        let space = ui.available_size() - vec2(0., 128.);
         let size = frame.size;
         let [w, h] = frame.size.map(|n| n as f32);
         let scale = (space.x / w).min(space.y / h);
@@ -637,12 +677,14 @@ impl Desktop {
         p.rect_filled(area, 8., Color32::from_rgb(17, 24, 39));
         p.add(egui_wgpu::Callback::new_paint_callback(
             rect,
-            paint::VideoPaint(
+            paint::VideoPaint {
                 frame,
-                self.state.target_format,
-                self.frame_shown.clone(),
-                ctx.clone(),
-            ),
+                format: self.state.target_format,
+                shown: self.frame_shown.clone(),
+                ctx: ctx.clone(),
+                seq: self.frame_seq,
+                stats: self.paint_stats.clone(),
+            },
         ));
         if self.show_keys || !self.input.armed() {
             for (idx, key) in BUTTONS.iter().enumerate() {
@@ -730,6 +772,21 @@ impl Desktop {
         }
         self.previous_focus = response.has_focus();
         self.frames = count;
+        let now = Instant::now();
+        let stat_elapsed = now.saturating_duration_since(self.stat_at);
+        if stat_elapsed >= Duration::from_millis(500) {
+            let secs = stat_elapsed.as_secs_f64();
+            let painted = self.paint_stats.painted();
+            let decode_rate = count.saturating_sub(self.stat_decoded) as f64 / secs;
+            let paint_rate = painted.saturating_sub(self.stat_painted) as f64 / secs;
+            self.stat_decoded = count;
+            self.stat_painted = painted;
+            self.stat_at = now;
+            self.stat_text = format!(
+                "解码 {decode_rate:.0}/秒  ·  绘制 {paint_rate:.0}/秒  ·  跳过 {} 帧（独立绘制回调，非显示帧率）",
+                self.paint_stats.skipped()
+            );
+        }
         ui.horizontal(|ui| {
             ui.strong(if self.input.armed() {
                 if demo {
@@ -749,6 +806,9 @@ impl Desktop {
             ));
             ui.label(&self.note);
         });
+        if !self.stat_text.is_empty() {
+            ui.label(RichText::new(&self.stat_text).small().color(MUTED));
+        }
         let held: Vec<_> = BUTTONS
             .into_iter()
             .chain([Bind::Space, Bind::W])

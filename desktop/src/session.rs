@@ -62,20 +62,33 @@ impl Shared {
         self.ctx.request_repaint();
     }
     fn publish(&self, frame: Option<Frame>) -> bool {
+        let has_frame = frame.is_some();
         let mut state = self.latest.lock().unwrap();
         if self.canceled() {
             return false;
         }
-        if frame.is_none() {
-            state.epoch += 1;
-        } else {
+        if has_frame {
             state.count += 1;
+        } else {
+            state.epoch += 1;
         }
         state.frame = frame.map(Arc::new);
         drop(state);
-        self.ctx.request_repaint();
+        if has_frame {
+            request_video_repaint(&self.ctx);
+        } else {
+            self.ctx.request_repaint();
+        }
         true
     }
+}
+
+// egui's immediate request schedules a second "settle" pass at the next pass
+// start. Video frames are latest-wins, so a non-zero delay shorter than the
+// predicted frame time still calls back immediately (zero delay after egui
+// subtracts the frame time) while requesting only one pass per pending frame.
+fn request_video_repaint(ctx: &Context) {
+    ctx.request_repaint_after(Duration::from_micros(1));
 }
 
 static ACTIVE: Mutex<usize> = Mutex::new(0);
@@ -486,11 +499,52 @@ mod tests {
         );
     }
     fn fake_frame() -> Frame {
-        Frame {
-            size: [2, 2],
-            pts: 0,
-            planes: [vec![16; 4], vec![128], vec![128]],
+        Frame::from_planes([2, 2], 0, [vec![16; 4], vec![128], vec![128]])
+    }
+    #[test]
+    fn video_publish_requests_one_immediate_repaint_per_pending_batch() {
+        let ctx = Context::default();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        ctx.set_request_repaint_callback(move |info| {
+            sink.lock().unwrap().push(info);
+        });
+        let shared = Arc::new(Shared {
+            ctx: ctx.clone(),
+            latest: Mutex::default(),
+            cancel: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            stop_gen: AtomicU64::new(0),
+            stop_applied: AtomicU64::new(0),
+        });
+        let _ = ctx.run(eframe::egui::RawInput::default(), |_| {});
+        events.lock().unwrap().clear();
+        let _ = ctx.run(eframe::egui::RawInput::default(), |_| {});
+        assert!(
+            events.lock().unwrap().is_empty(),
+            "startup settle passes must be exhausted"
+        );
+        assert!(shared.publish(Some(fake_frame())));
+        {
+            let events = events.lock().unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].delay, Duration::ZERO);
         }
+        let _ = ctx.run(eframe::egui::RawInput::default(), |_| {});
+        assert_eq!(
+            events.lock().unwrap().len(),
+            1,
+            "a video frame must not schedule an extra settle pass"
+        );
+        assert!(shared.publish(Some(fake_frame())));
+        assert!(shared.publish(Some(fake_frame())));
+        {
+            let events = events.lock().unwrap();
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[1].delay, Duration::ZERO);
+        }
+        let _ = ctx.run(eframe::egui::RawInput::default(), |_| {});
+        assert_eq!(events.lock().unwrap().len(), 2);
     }
     fn touch(id: u64, action: crate::protocol::Action) -> Touch {
         Touch {

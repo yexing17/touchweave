@@ -1,7 +1,10 @@
 use crate::video::Frame;
 use eframe::egui;
 use egui_wgpu::{wgpu::*, CallbackResources, CallbackTrait, ScreenDescriptor};
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc,
+};
 
 // Upload three 8-bit planes. Avoid an RGB conversion and full-size CPU texture per redraw.
 const SHADER: &str = r#"
@@ -109,12 +112,76 @@ impl Resources {
         }
     }
 }
-pub struct VideoPaint(
-    pub Arc<Frame>,
-    pub TextureFormat,
-    pub Arc<std::sync::atomic::AtomicBool>,
-    pub egui::Context,
-);
+#[derive(Default)]
+pub struct PaintStats {
+    last_seq: AtomicU64,
+    painted: AtomicU64,
+    skipped: AtomicU64,
+}
+impl PaintStats {
+    /// Drop previous counters and treat the next painted frame as the new baseline.
+    pub fn restart(&self) {
+        self.last_seq.store(u64::MAX, Ordering::Release);
+        self.painted.store(0, Ordering::Release);
+        self.skipped.store(0, Ordering::Release);
+    }
+    /// Count a decoded frame only when the paint callback draws a newer sequence.
+    pub fn record(&self, seq: u64) -> bool {
+        if seq == 0 {
+            return false;
+        }
+        let mut last = self.last_seq.load(Ordering::Acquire);
+        loop {
+            if last == u64::MAX {
+                match self.last_seq.compare_exchange_weak(
+                    u64::MAX,
+                    seq,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        self.painted.fetch_add(1, Ordering::Relaxed);
+                        return true;
+                    }
+                    Err(actual) => {
+                        last = actual;
+                        continue;
+                    }
+                }
+            }
+            if seq <= last {
+                return false;
+            }
+            match self.last_seq.compare_exchange_weak(
+                last,
+                seq,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    self.painted.fetch_add(1, Ordering::Relaxed);
+                    self.skipped.fetch_add(seq - last - 1, Ordering::Relaxed);
+                    return true;
+                }
+                Err(actual) => last = actual,
+            }
+        }
+    }
+    pub fn painted(&self) -> u64 {
+        self.painted.load(Ordering::Relaxed)
+    }
+    pub fn skipped(&self) -> u64 {
+        self.skipped.load(Ordering::Relaxed)
+    }
+}
+pub struct VideoPaint {
+    pub frame: Arc<Frame>,
+    pub format: TextureFormat,
+    pub shown: Arc<AtomicBool>,
+    pub ctx: egui::Context,
+    pub seq: u64,
+    pub stats: Arc<PaintStats>,
+}
 impl CallbackTrait for VideoPaint {
     fn prepare(
         &self,
@@ -125,18 +192,18 @@ impl CallbackTrait for VideoPaint {
         res: &mut CallbackResources,
     ) -> Vec<CommandBuffer> {
         if let Some(r) = res.get::<Resources>() {
-            if Arc::ptr_eq(&r.last, &self.0) {
+            if Arc::ptr_eq(&r.last, &self.frame) {
                 return vec![];
             }
         }
         if res
             .get::<Resources>()
-            .is_none_or(|r| r.last.size != self.0.size)
+            .is_none_or(|r| r.last.size != self.frame.size)
         {
-            res.insert(Resources::new(d, self.1, self.0.clone()));
+            res.insert(Resources::new(d, self.format, self.frame.clone()));
         }
         let r = res.get_mut::<Resources>().unwrap();
-        for (t, p) in r.planes.iter().zip(&self.0.planes) {
+        for (t, p) in r.planes.iter().zip(&self.frame.planes) {
             q.write_texture(
                 t.as_image_copy(),
                 p,
@@ -148,7 +215,7 @@ impl CallbackTrait for VideoPaint {
                 t.size(),
             );
         }
-        r.last = self.0.clone();
+        r.last = self.frame.clone();
         vec![]
     }
     fn paint(
@@ -161,8 +228,9 @@ impl CallbackTrait for VideoPaint {
         pass.set_pipeline(&r.pipeline);
         pass.set_bind_group(0, &r.bind, &[]);
         pass.draw(0..3, 0..1);
-        if !self.2.swap(true, std::sync::atomic::Ordering::AcqRel) {
-            self.3.request_repaint();
+        self.stats.record(self.seq);
+        if !self.shown.swap(true, Ordering::AcqRel) {
+            self.ctx.request_repaint();
         }
     }
 }
@@ -173,5 +241,43 @@ impl VideoPaint {
             .write()
             .callback_resources
             .remove::<Resources>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paint_stats_counts_distinct_drawn_frames_and_skips() {
+        let stats = PaintStats::default();
+        assert_eq!((stats.painted(), stats.skipped()), (0, 0));
+        assert!(!stats.record(0));
+        assert_eq!((stats.painted(), stats.skipped()), (0, 0));
+
+        assert!(stats.record(1));
+        assert_eq!((stats.painted(), stats.skipped()), (1, 0));
+        assert!(!stats.record(1), "duplicate paint of the same frame");
+        assert_eq!((stats.painted(), stats.skipped()), (1, 0));
+
+        assert!(stats.record(4));
+        assert_eq!((stats.painted(), stats.skipped()), (2, 2));
+        assert!(
+            !stats.record(3),
+            "older frames cannot be painted after a newer one"
+        );
+        assert_eq!((stats.painted(), stats.skipped()), (2, 2));
+
+        assert!(stats.record(5));
+        assert_eq!((stats.painted(), stats.skipped()), (3, 2));
+
+        stats.restart();
+        assert_eq!((stats.painted(), stats.skipped()), (0, 0));
+        assert!(stats.record(50));
+        assert_eq!((stats.painted(), stats.skipped()), (1, 0));
+        assert!(stats.record(52));
+        assert_eq!((stats.painted(), stats.skipped()), (2, 1));
+        assert!(!stats.record(51));
+        assert_eq!((stats.painted(), stats.skipped()), (2, 1));
     }
 }
