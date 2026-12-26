@@ -1,0 +1,19 @@
+{
+  "format": "touchweave",
+  "schema": 1,
+  "kind": "module",
+  "id": "paired-switch-synth",
+  "revision": 1,
+  "name": "两点横滑（合成）",
+  "modules": [
+    {
+      "id": "pair",
+      "type": "axisPair@1",
+      "label": "双向切换",
+      "enabled": false,
+      "params": {
+        "mode": "slide"
+      }
+    }
+  ]
+}

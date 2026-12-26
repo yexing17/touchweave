@@ -1,0 +1,94 @@
+{
+  "format": "touchweave",
+  "schema": 1,
+  "kind": "profile",
+  "id": "qqspeed-six-synth",
+  "revision": 1,
+  "name": "经典 QWE 六点（合成）",
+  "modules": [
+    {
+      "id": "steer",
+      "type": "axisPair@1",
+      "label": "转向",
+      "enabled": true,
+      "params": {
+        "mode": "modified"
+      }
+    },
+    {
+      "id": "drift",
+      "type": "contact@1",
+      "label": "漂移",
+      "enabled": true,
+      "params": {}
+    },
+    {
+      "id": "nitro",
+      "type": "contact@1",
+      "label": "氮气",
+      "enabled": true,
+      "params": {}
+    },
+    {
+      "id": "boost",
+      "type": "contact@1",
+      "label": "小喷",
+      "enabled": true,
+      "params": {}
+    },
+    {
+      "id": "brake",
+      "type": "contact@1",
+      "label": "刹车",
+      "enabled": true,
+      "params": {}
+    },
+    {
+      "id": "hold",
+      "type": "state@1",
+      "label": "持续按住",
+      "enabled": true,
+      "params": {}
+    }
+  ],
+  "bindings": {
+    "steer.first": "keyboard:Left",
+    "steer.second": "keyboard:Right",
+    "steer.modifier": "keyboard:Space",
+    "drift.press": "keyboard:Q",
+    "nitro.press": "keyboard:E",
+    "boost.press": "keyboard:Up",
+    "brake.press": "keyboard:Down",
+    "hold.press": "keyboard:W"
+  },
+  "frame": {
+    "orientation": "landscape",
+    "aspect": 2.222222
+  },
+  "targets": {
+    "steer.first": [
+      0.09,
+      0.82
+    ],
+    "steer.second": [
+      0.21,
+      0.82
+    ],
+    "drift.point": [
+      0.89,
+      0.8
+    ],
+    "nitro.point": [
+      0.72,
+      0.5
+    ],
+    "boost.point": [
+      0.8,
+      0.65
+    ],
+    "brake.point": [
+      0.32,
+      0.82
+    ]
+  }
+}
