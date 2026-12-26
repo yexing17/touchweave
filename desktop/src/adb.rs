@@ -10,6 +10,38 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoBitrate {
+    Mbps8,
+    Mbps16,
+    Mbps24,
+    Mbps32,
+}
+impl VideoBitrate {
+    pub const DEFAULT_USB: Self = Self::Mbps24;
+    pub const DEFAULT_WIFI: Self = Self::Mbps8;
+    pub const ALL: [Self; 4] = [Self::Mbps8, Self::Mbps16, Self::Mbps24, Self::Mbps32];
+    pub const fn mbps(self) -> u32 {
+        match self {
+            Self::Mbps8 => 8,
+            Self::Mbps16 => 16,
+            Self::Mbps24 => 24,
+            Self::Mbps32 => 32,
+        }
+    }
+    pub const fn bps(self) -> u32 {
+        self.mbps() * 1_000_000
+    }
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mbps8 => "8 Mbps",
+            Self::Mbps16 => "16 Mbps",
+            Self::Mbps24 => "24 Mbps",
+            Self::Mbps32 => "32 Mbps",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Device {
     // Only used for selection revalidation, never logged or persisted.
@@ -28,12 +60,16 @@ fn parse(text: &str) -> Vec<Device> {
             let fields: Vec<_> = cols.collect();
             let value = |prefix: &str| fields.iter().find_map(|c| c.strip_prefix(prefix));
             let transport = value("transport_id:")?.parse().ok()?;
+            // Windows adb devices -l may omit `usb:`; fall back to serial shape,
+            // where IP:port and mDNS TLS wireless serials are not USB.
+            let usb = fields.iter().any(|field| field.starts_with("usb:"))
+                || (!serial.contains(':') && !serial.contains("_adb-tls-connect"));
             Some(Device {
                 serial: serial.to_owned(),
                 transport,
                 name: value("model:").unwrap_or("Android").replace('_', " "),
                 status: status.to_owned(),
-                usb: !serial.contains(':') && !serial.contains("_adb-tls-connect"),
+                usb,
             })
         })
         .collect()
@@ -187,9 +223,18 @@ impl Drop for Tunnel {
     }
 }
 impl Tunnel {
+    #[cfg(test)]
     pub fn open(
         dir: &Path,
         device: &Device,
+        canceled: impl Fn() -> bool,
+    ) -> io::Result<(Self, TcpStream, TcpStream)> {
+        Self::open_with_bitrate(dir, device, VideoBitrate::Mbps8, canceled)
+    }
+    pub fn open_with_bitrate(
+        dir: &Path,
+        device: &Device,
+        bitrate: VideoBitrate,
         canceled: impl Fn() -> bool,
     ) -> io::Result<(Self, TcpStream, TcpStream)> {
         if canceled() {
@@ -251,6 +296,7 @@ impl Tunnel {
         if canceled() {
             return Err(cancelled_error());
         }
+        let bitrate_arg = format!("video_bit_rate={}", bitrate.bps());
         tunnel.server = Some(
             adb(dir, Some(id))
                 .args([
@@ -266,7 +312,7 @@ impl Tunnel {
                     "power_on=false",
                     "video_codec=h264",
                     "max_fps=60",
-                    "video_bit_rate=8000000",
+                    &bitrate_arg,
                     "send_device_meta=false",
                     "clipboard_autosync=false",
                 ])
@@ -953,6 +999,81 @@ other tcp:45678 localabstract:scrcpy_ab12
         assert!(!has_invocation_containing(&log, "kill-server"), "{log:?}");
     }
     #[test]
+    fn fake_adb_receives_h264_60fps_and_selected_video_bitrate() {
+        let Some(env) = FakeEnv::new("video-bitrate") else {
+            eprintln!("skipped: staged scrcpy-server unavailable");
+            return;
+        };
+        assert_eq!(VideoBitrate::DEFAULT_USB, VideoBitrate::Mbps24);
+        assert_eq!(VideoBitrate::DEFAULT_WIFI, VideoBitrate::Mbps8);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        env.configure(port, &[("server_loop_ms", "5000")]);
+        let servers = thread::spawn(move || {
+            let mut streams = Vec::new();
+            for _ in 0..VideoBitrate::ALL.len() {
+                let (mut video, _) = listener.accept().unwrap();
+                video.write_all(&[0]).unwrap();
+                video.flush().unwrap();
+                let (control, _) = listener.accept().unwrap();
+                streams.push((video, control));
+            }
+            streams
+        });
+        let mut accepted = Vec::new();
+        for bitrate in VideoBitrate::ALL {
+            let _ = fs::remove_file(env.state("server-started"));
+            let result = Tunnel::open_with_bitrate(&env.dir, &fake_device(), bitrate, || false);
+            let (tunnel, video, control) =
+                result.unwrap_or_else(|e| panic!("{bitrate:?} open failed: {e}"));
+            assert!(
+                wait_for_path(&env.state("server-started"), Duration::from_secs(2)),
+                "fake server never started for {bitrate:?}"
+            );
+            accepted.push((video, control));
+            drop(tunnel);
+        }
+        drop(accepted);
+        drop(servers.join().unwrap());
+        let log = env.invocations();
+        let launches: Vec<_> = log
+            .iter()
+            .filter(|line| line.contains("com.genymobile.scrcpy.Server 4.0"))
+            .collect();
+        assert_eq!(launches.len(), VideoBitrate::ALL.len(), "{log:?}");
+        for (line, bitrate) in launches.iter().zip(VideoBitrate::ALL) {
+            assert!(line.contains("video_codec=h264"), "{line}");
+            assert!(line.contains("max_fps=60"), "{line}");
+            assert_eq!(
+                line.matches("video_bit_rate=").count(),
+                1,
+                "missing or duplicate bitrate arg: {line}"
+            );
+            assert!(
+                line.contains(&format!("video_bit_rate={}", bitrate.bps())),
+                "{line}"
+            );
+        }
+        let bitrates: Vec<_> = launches
+            .iter()
+            .map(|line| {
+                line.split_whitespace()
+                    .find_map(|arg| arg.strip_prefix("video_bit_rate="))
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            bitrates,
+            [
+                "8000000".to_owned(),
+                "16000000".to_owned(),
+                "24000000".to_owned(),
+                "32000000".to_owned()
+            ]
+        );
+    }
+    #[test]
     fn enumeration() {
         assert!(parse("List of devices attached\n").is_empty());
         let rows=parse("a device model:Same_Name transport_id:4\nb device model:Same_Name transport_id:8\nusb unauthorized transport_id:9\n");
@@ -960,5 +1081,21 @@ other tcp:45678 localabstract:scrcpy_ab12
         assert_ne!(rows[0], rows[1]);
         assert_eq!(rows[2].status, "unauthorized");
         assert_eq!(parse("a device model:Same_Name transport_id:4"), rows[..1]);
+    }
+    #[test]
+    fn usb_detection_does_not_require_windows_missing_usb_field() {
+        let rows = parse(
+            "POCOUSB01 device product:lmi model:POCO_F2_Pro device:lmi transport_id:1\n\
+             POCOUSB02 device usb:1-2 product:lmi model:POCO_F2_Pro device:lmi transport_id:2\n\
+             192.168.1.7:5555 device model:Wireless transport_id:3\n\
+             adb-abc123-xyz._adb-tls-connect._tcp device model:Wireless transport_id:4\n\
+             usb:1-3 device usb:1-4 product:lmi model:POCO_F2_Pro device:lmi transport_id:5\n",
+        );
+        assert_eq!(rows.len(), 5);
+        assert!(rows[0].usb, "Windows USB line without usb: field");
+        assert!(rows[1].usb, "USB line with usb: field");
+        assert!(!rows[2].usb, "IP:port wireless device");
+        assert!(!rows[3].usb, "mDNS TLS wireless device");
+        assert!(rows[4].usb, "explicit usb: field wins over serial shape");
     }
 }
