@@ -1,0 +1,118 @@
+{
+  "format": "touchweave",
+  "schema": 1,
+  "kind": "profile",
+  "id": "qqspeed-eight-synth",
+  "revision": 1,
+  "name": "经典 QWE 八点（合成）",
+  "modules": [
+    {
+      "id": "steer",
+      "type": "axisPair@1",
+      "label": "转向",
+      "enabled": true,
+      "params": {
+        "mode": "modified"
+      }
+    },
+    {
+      "id": "drift",
+      "type": "contact@1",
+      "label": "漂移",
+      "enabled": true,
+      "params": {}
+    },
+    {
+      "id": "nitro",
+      "type": "contact@1",
+      "label": "氮气",
+      "enabled": true,
+      "params": {}
+    },
+    {
+      "id": "boost",
+      "type": "contact@1",
+      "label": "小喷",
+      "enabled": true,
+      "params": {}
+    },
+    {
+      "id": "brake",
+      "type": "contact@1",
+      "label": "刹车",
+      "enabled": true,
+      "params": {}
+    },
+    {
+      "id": "reset",
+      "type": "contact@1",
+      "label": "复位",
+      "enabled": true,
+      "params": {}
+    },
+    {
+      "id": "skill",
+      "type": "contact@1",
+      "label": "技能",
+      "enabled": true,
+      "params": {}
+    },
+    {
+      "id": "hold",
+      "type": "state@1",
+      "label": "持续按住",
+      "enabled": true,
+      "params": {}
+    }
+  ],
+  "bindings": {
+    "steer.first": "keyboard:Left",
+    "steer.second": "keyboard:Right",
+    "steer.modifier": "keyboard:Space",
+    "drift.press": "keyboard:Q",
+    "nitro.press": "keyboard:E",
+    "boost.press": "keyboard:Up",
+    "brake.press": "keyboard:Down",
+    "reset.press": "keyboard:R",
+    "skill.press": "keyboard:Menu",
+    "hold.press": "keyboard:W"
+  },
+  "frame": {
+    "orientation": "landscape",
+    "aspect": 2.222222
+  },
+  "targets": {
+    "steer.first": [
+      0.14,
+      0.79
+    ],
+    "steer.second": [
+      0.26,
+      0.79
+    ],
+    "drift.point": [
+      0.84,
+      0.76
+    ],
+    "nitro.point": [
+      0.82,
+      0.55
+    ],
+    "boost.point": [
+      0.74,
+      0.64
+    ],
+    "brake.point": [
+      0.74,
+      0.85
+    ],
+    "reset.point": [
+      0.1,
+      0.49
+    ],
+    "skill.point": [
+      0.69,
+      0.76
+    ]
+  }
+}

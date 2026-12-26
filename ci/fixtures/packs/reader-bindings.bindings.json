@@ -1,0 +1,16 @@
+{
+  "format": "touchweave",
+  "schema": 1,
+  "kind": "bindings",
+  "id": "reader-side-buttons-synth",
+  "revision": 1,
+  "name": "侧键翻页（合成）",
+  "requires": {
+    "previous": "contact@1",
+    "next": "contact@1"
+  },
+  "bindings": {
+    "previous.press": "mouse:X1",
+    "next.press": "mouse:X2"
+  }
+}

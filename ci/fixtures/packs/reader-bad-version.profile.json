@@ -1,0 +1,42 @@
+{
+  "format": "touchweave",
+  "schema": 2,
+  "kind": "profile",
+  "id": "reader-bad-version-synth",
+  "revision": 1,
+  "name": "横屏阅读器（合成）",
+  "modules": [
+    {
+      "id": "previous",
+      "type": "contact@1",
+      "label": "上一页",
+      "enabled": true,
+      "params": {}
+    },
+    {
+      "id": "next",
+      "type": "contact@1",
+      "label": "下一页",
+      "enabled": true,
+      "params": {}
+    }
+  ],
+  "bindings": {
+    "previous.press": "keyboard:Left",
+    "next.press": "keyboard:Right"
+  },
+  "frame": {
+    "orientation": "landscape",
+    "aspect": 1.777778
+  },
+  "targets": {
+    "previous.point": [
+      0.1,
+      0.5
+    ],
+    "next.point": [
+      0.9,
+      0.5
+    ]
+  }
+}
