@@ -18,7 +18,8 @@ pub enum VideoBitrate {
     Mbps32,
 }
 impl VideoBitrate {
-    pub const DEFAULT: Self = Self::Mbps8;
+    pub const DEFAULT_USB: Self = Self::Mbps24;
+    pub const DEFAULT_WIFI: Self = Self::Mbps8;
     pub const ALL: [Self; 4] = [Self::Mbps8, Self::Mbps16, Self::Mbps24, Self::Mbps32];
     pub const fn mbps(self) -> u32 {
         match self {
@@ -59,12 +60,16 @@ fn parse(text: &str) -> Vec<Device> {
             let fields: Vec<_> = cols.collect();
             let value = |prefix: &str| fields.iter().find_map(|c| c.strip_prefix(prefix));
             let transport = value("transport_id:")?.parse().ok()?;
+            // Windows adb devices -l may omit `usb:`; fall back to serial shape,
+            // where IP:port and mDNS TLS wireless serials are not USB.
+            let usb = fields.iter().any(|field| field.starts_with("usb:"))
+                || (!serial.contains(':') && !serial.contains("_adb-tls-connect"));
             Some(Device {
                 serial: serial.to_owned(),
                 transport,
                 name: value("model:").unwrap_or("Android").replace('_', " "),
                 status: status.to_owned(),
-                usb: !serial.contains(':') && !serial.contains("_adb-tls-connect"),
+                usb,
             })
         })
         .collect()
@@ -224,7 +229,7 @@ impl Tunnel {
         device: &Device,
         canceled: impl Fn() -> bool,
     ) -> io::Result<(Self, TcpStream, TcpStream)> {
-        Self::open_with_bitrate(dir, device, VideoBitrate::DEFAULT, canceled)
+        Self::open_with_bitrate(dir, device, VideoBitrate::Mbps8, canceled)
     }
     pub fn open_with_bitrate(
         dir: &Path,
@@ -999,7 +1004,8 @@ other tcp:45678 localabstract:scrcpy_ab12
             eprintln!("skipped: staged scrcpy-server unavailable");
             return;
         };
-        assert_eq!(VideoBitrate::DEFAULT, VideoBitrate::Mbps8);
+        assert_eq!(VideoBitrate::DEFAULT_USB, VideoBitrate::Mbps24);
+        assert_eq!(VideoBitrate::DEFAULT_WIFI, VideoBitrate::Mbps8);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         env.configure(port, &[("server_loop_ms", "5000")]);
@@ -1075,5 +1081,21 @@ other tcp:45678 localabstract:scrcpy_ab12
         assert_ne!(rows[0], rows[1]);
         assert_eq!(rows[2].status, "unauthorized");
         assert_eq!(parse("a device model:Same_Name transport_id:4"), rows[..1]);
+    }
+    #[test]
+    fn usb_detection_does_not_require_windows_missing_usb_field() {
+        let rows = parse(
+            "POCOUSB01 device product:lmi model:POCO_F2_Pro device:lmi transport_id:1\n\
+             POCOUSB02 device usb:1-2 product:lmi model:POCO_F2_Pro device:lmi transport_id:2\n\
+             192.168.1.7:5555 device model:Wireless transport_id:3\n\
+             adb-abc123-xyz._adb-tls-connect._tcp device model:Wireless transport_id:4\n\
+             usb:1-3 device usb:1-4 product:lmi model:POCO_F2_Pro device:lmi transport_id:5\n",
+        );
+        assert_eq!(rows.len(), 5);
+        assert!(rows[0].usb, "Windows USB line without usb: field");
+        assert!(rows[1].usb, "USB line with usb: field");
+        assert!(!rows[2].usb, "IP:port wireless device");
+        assert!(!rows[3].usb, "mDNS TLS wireless device");
+        assert!(rows[4].usb, "explicit usb: field wins over serial shape");
     }
 }
