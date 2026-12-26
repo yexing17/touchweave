@@ -10,6 +10,17 @@
 
 M0 使用临时八点布局和固定 QWE、方向键、空格、R、Alt。W 仅显示状态。本轮不会导入、保存或修改原客户端的方案，返回设备页后临时位置清空。尚无无线配对向导、自动恢复个人标定或可发布的跨平台安装包。
 
+## 本地诊断 CLI
+
+默认关闭、无监听。显式开启与同一 GUI 通信（单文件，无需额外客户端）：
+
+```text
+touchweave-m0.exe --diagnostics <session-name> [--offline]
+touchweave-m0.exe --cli <session-name> [--timeout-ms <ms>] devices|status|metrics|select <transport-id>|stop|back|capture|trace-start|trace-stop|close
+```
+
+离线演示时 `devices` 列出 `transport_id=demo`，用 `select demo` 进入只读预览。输出单行纯 ASCII JSON，退出码 0/2/3/4/5/6（成功/用法/超时/不可用/被拒绝/协议），默认超时 2000 ms。设备列表脱敏、选择只接受当前列表唯一在线目标、`capture` 仅显式写出已绘制帧到用户私有目录固定路径 `captures/current.ppm`、`trace` 为有界只读时间线。详见仓库内 `desktop/DIAGNOSTICS.md`。
+
 ## Windows x64
 
 使用 Rust stable、FFmpeg（含 libx264，仅生成测试素材）、Python 3.8+ 以及官方 [scrcpy-win64-v4.0.zip](https://github.com/Genymobile/scrcpy/releases/tag/v4.0)。从仓库根目录执行以下命令，最后一条的参数替换为下载的压缩包位置。
