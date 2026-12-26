@@ -1,5 +1,6 @@
 use crate::{
     adb::{Device, Tunnel, VideoBitrate, VideoResolution},
+    latency::{LatencyRecorder, Segment},
     protocol::{Action, Size, Touch},
     video::{self, Frame},
 };
@@ -31,12 +32,14 @@ struct Shared {
     done: AtomicBool,
     stop_gen: AtomicU64,
     stop_applied: AtomicU64,
+    latency: Option<Arc<LatencyRecorder>>,
 }
 #[derive(Clone, Copy)]
 struct Queued {
     generation: u64,
     epoch: u64,
     touch: Touch,
+    input_at: Option<Instant>,
 }
 pub struct SessionWatch {
     state: Arc<Shared>,
@@ -67,13 +70,34 @@ impl Shared {
         if self.canceled() {
             return false;
         }
-        if has_frame {
+        let published_at = if has_frame && self.latency.is_some() {
+            Some(Instant::now())
+        } else {
+            None
+        };
+        let mut frame = frame;
+        if let Some(f) = frame.as_mut() {
+            if let Some(at) = published_at {
+                f.timing.published_at = Some(at);
+            }
             state.count += 1;
         } else {
             state.epoch += 1;
+            if let Some(recorder) = &self.latency {
+                recorder.reset();
+            }
         }
+        let timing = frame.as_ref().map(|f| f.timing);
         state.frame = frame.map(Arc::new);
         drop(state);
+        if let (Some(recorder), Some(published_at), Some(timing)) =
+            (&self.latency, published_at, timing)
+        {
+            if let (Some(started), Some(ready)) = (timing.decode_started, timing.decoded_ready) {
+                recorder.record_span(Segment::DecodeCall, started, ready);
+                recorder.record_span(Segment::DecodedToPublish, ready, published_at);
+            }
+        }
         if has_frame {
             request_video_repaint(&self.ctx);
         } else {
@@ -134,10 +158,11 @@ impl Session {
         device: Option<Device>,
         bitrate: VideoBitrate,
         resolution: VideoResolution,
+        latency: Option<Arc<LatencyRecorder>>,
     ) -> Self {
         let start = Instant::now();
         let demo = device.is_none();
-        Self::launch(ctx, start, demo, move |shared, rx| {
+        Self::launch_with_latency(ctx, start, demo, latency, move |shared, rx| {
             if let Some(device) = device {
                 let (guard, video, control) =
                     Tunnel::open_with_video(&dir, &device, bitrate, resolution, || {
@@ -151,14 +176,18 @@ impl Session {
                 let bytes = std::fs::read(dir.join("demo.twv"))?;
                 while !shared.canceled() {
                     let t = Instant::now();
-                    let result = video::stream(&mut &bytes[..], &dir, |_, frame| {
-                        if let Some(frame) = frame {
+                    let timed = shared.latency.is_some();
+                    let result = video::stream(&mut &bytes[..], &dir, timed, |_, mut frame| {
+                        if let Some(f) = frame.as_mut() {
                             thread::sleep(
-                                Duration::from_micros(frame.pts)
+                                Duration::from_micros(f.pts)
                                     .saturating_sub(t.elapsed())
                                     .min(Duration::from_millis(100)),
                             );
-                            return shared.publish(Some(frame));
+                            // Demo pacing is artificial; do not report it as
+                            // decode-to-publish latency.
+                            f.timing = video::FrameTiming::default();
+                            return shared.publish(frame.take());
                         }
                         !shared.canceled()
                     });
@@ -175,10 +204,20 @@ impl Session {
             }
         })
     }
+    #[cfg(test)]
     fn launch(
         ctx: Context,
         start: Instant,
         demo: bool,
+        work: impl FnOnce(&Arc<Shared>, mpsc::Receiver<Queued>) -> io::Result<()> + Send + 'static,
+    ) -> Self {
+        Self::launch_with_latency(ctx, start, demo, None, work)
+    }
+    fn launch_with_latency(
+        ctx: Context,
+        start: Instant,
+        demo: bool,
+        latency: Option<Arc<LatencyRecorder>>,
         work: impl FnOnce(&Arc<Shared>, mpsc::Receiver<Queued>) -> io::Result<()> + Send + 'static,
     ) -> Self {
         let mut active = ACTIVE.lock().unwrap();
@@ -192,6 +231,7 @@ impl Session {
             stop_gen: AtomicU64::new(0),
             stop_applied: AtomicU64::new(0),
             latest: Mutex::default(),
+            latency,
         });
         let shared = state.clone();
         let worker = thread::spawn(move || {
@@ -228,7 +268,11 @@ impl Session {
             state: self.state.clone(),
         }
     }
+    #[cfg(test)]
     pub fn send(&self, epoch: u64, t: Touch) {
+        self.send_timed(epoch, t, None);
+    }
+    pub fn send_timed(&self, epoch: u64, t: Touch, input_at: Option<Instant>) {
         if self.demo || self.state.canceled() {
             return;
         }
@@ -241,6 +285,7 @@ impl Session {
                 generation,
                 epoch,
                 touch: t,
+                input_at,
             })
             .is_err()
         {
@@ -382,6 +427,13 @@ fn pump_loop(
                     shared.fail("触摸发送失败，请检查手机".into());
                     break;
                 }
+                if let (Some(recorder), Some(input_at)) = (&shared.latency, message.input_at) {
+                    recorder.record_span(
+                        Segment::ArmedInputToControlWrite,
+                        input_at,
+                        Instant::now(),
+                    );
+                }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => closed = true,
             Err(mpsc::RecvTimeoutError::Timeout) => (),
@@ -413,7 +465,8 @@ fn pump(
     });
     let v = shared.clone();
     let decode = thread::spawn(move || {
-        if let Err(e) = video::stream(&mut Interruptible(&mut video, &v), &dir, |_, f| {
+        let timed = v.latency.is_some();
+        if let Err(e) = video::stream(&mut Interruptible(&mut video, &v), &dir, timed, |_, f| {
             v.publish(f)
         }) {
             if v.canceled() {
@@ -438,7 +491,7 @@ pub fn bench(path: &PathBuf, dir: &std::path::Path) -> io::Result<String> {
     let mut first = Duration::ZERO;
     let mut size: Size = [0; 2];
     let start = Instant::now();
-    let r = video::stream(&mut &bytes[..], dir, |s, f| {
+    let r = video::stream(&mut &bytes[..], dir, false, |s, f| {
         size = s;
         if f.is_some() {
             if count == 0 {
@@ -510,6 +563,102 @@ mod tests {
     fn fake_frame() -> Frame {
         Frame::from_planes([2, 2], 0, [vec![16; 4], vec![128], vec![128]])
     }
+    fn test_shared(recorder: Option<Arc<LatencyRecorder>>) -> Arc<Shared> {
+        Arc::new(Shared {
+            ctx: Context::default(),
+            latest: Mutex::default(),
+            cancel: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            stop_gen: AtomicU64::new(0),
+            stop_applied: AtomicU64::new(0),
+            latency: recorder,
+        })
+    }
+    #[test]
+    fn publish_records_same_frame_pipeline_latency_and_epoch_resets_window() {
+        let recorder = Arc::new(LatencyRecorder::new());
+        let shared = test_shared(Some(recorder.clone()));
+        let started = Instant::now();
+        thread::sleep(Duration::from_millis(2));
+        let mut frame = fake_frame();
+        frame.timing.decode_started = Some(started);
+        frame.timing.decoded_ready = Some(started + Duration::from_micros(11));
+        assert!(shared.publish(Some(frame)));
+        let report = recorder.report();
+        assert_eq!(report.decode_call.samples, 1);
+        assert_eq!(report.decode_call.max_us, Some(11));
+        assert_eq!(report.decoded_to_publish.samples, 1);
+        assert!(report.decoded_to_publish.max_us.unwrap() >= 1000);
+        assert!(shared
+            .latest
+            .lock()
+            .unwrap()
+            .frame
+            .as_ref()
+            .unwrap()
+            .timing
+            .published_at
+            .is_some());
+
+        // A video epoch change must not mix samples from different epochs.
+        assert!(shared.publish(None));
+        let report = recorder.report();
+        assert_eq!(report.decode_call.samples, 0);
+        assert_eq!(report.decoded_to_publish.samples, 0);
+    }
+    #[test]
+    fn armed_input_timing_records_only_after_control_socket_write() {
+        use crate::protocol::Action::Down;
+        let recorder = Arc::new(LatencyRecorder::new());
+        let shared = test_shared(Some(recorder.clone()));
+        shared.latest.lock().unwrap().count = 1;
+        let (tx, rx) = mpsc::sync_channel::<Queued>(8);
+        let input_at = Instant::now();
+        thread::sleep(Duration::from_millis(2));
+        tx.send(Queued {
+            generation: 0,
+            epoch: 0,
+            touch: touch(1, Down),
+            input_at: Some(input_at),
+        })
+        .unwrap();
+        drop(tx);
+        let mut out = Vec::new();
+        pump_loop(
+            &shared,
+            &rx,
+            &mut out,
+            Instant::now(),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(out.len(), 32);
+        let report = recorder.report();
+        assert_eq!(report.armed_input_to_control_write.samples, 1);
+        assert!(report.armed_input_to_control_write.max_us.unwrap() >= 1000);
+
+        // Untimed/cleanup-style writes still send bytes but add no input sample.
+        let (tx, rx) = mpsc::sync_channel::<Queued>(8);
+        tx.send(Queued {
+            generation: 0,
+            epoch: 0,
+            touch: touch(2, Down),
+            input_at: None,
+        })
+        .unwrap();
+        drop(tx);
+        let mut out = Vec::new();
+        pump_loop(
+            &shared,
+            &rx,
+            &mut out,
+            Instant::now(),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(out.len(), 32);
+        assert_eq!(recorder.report().armed_input_to_control_write.samples, 1);
+    }
     #[test]
     fn video_publish_requests_one_immediate_repaint_per_pending_batch() {
         let ctx = Context::default();
@@ -525,6 +674,7 @@ mod tests {
             done: AtomicBool::new(false),
             stop_gen: AtomicU64::new(0),
             stop_applied: AtomicU64::new(0),
+            latency: None,
         });
         let _ = ctx.run(eframe::egui::RawInput::default(), |_| {});
         events.lock().unwrap().clear();
@@ -619,6 +769,7 @@ mod tests {
             done: AtomicBool::new(false),
             stop_gen: AtomicU64::new(0),
             stop_applied: AtomicU64::new(0),
+            latency: None,
         });
         shared.latest.lock().unwrap().count = 1;
         let (tx, rx) = mpsc::sync_channel::<Queued>(8);
@@ -653,6 +804,7 @@ mod tests {
                 generation: 0,
                 epoch: 0,
                 touch: down,
+                input_at: None,
             })
             .unwrap();
             wait_gate(&gate, |state| state.bytes.len() >= 32);
@@ -660,6 +812,7 @@ mod tests {
                 generation: 0,
                 epoch: 0,
                 touch: moving,
+                input_at: None,
             })
             .unwrap();
             wait_gate(&gate, |state| state.blocked);
@@ -668,6 +821,7 @@ mod tests {
                 generation: 0,
                 epoch: 0,
                 touch: pending,
+                input_at: None,
             })
             .unwrap();
             shared.stop_gen.fetch_add(1, Ordering::AcqRel);
@@ -1222,6 +1376,7 @@ mod tests {
             done: AtomicBool::new(false),
             stop_gen: AtomicU64::new(0),
             stop_applied: AtomicU64::new(0),
+            latency: None,
         });
         let shared = state.clone();
         let worker = thread::spawn(move || pump(&shared, &dir, video, control, rx).unwrap());
@@ -1244,6 +1399,7 @@ mod tests {
                 generation: 0,
                 epoch: 1,
                 touch: t,
+                input_at: None,
             })
             .unwrap();
         }
@@ -1266,6 +1422,7 @@ mod tests {
                     generation: 0,
                     epoch: 1,
                     touch: t,
+                    input_at: None,
                 })
                 .unwrap();
             }
@@ -1289,7 +1446,8 @@ mod tests {
                 .send(Queued {
                     generation: 0,
                     epoch: 1,
-                    touch: releases[0]
+                    touch: releases[0],
+                    input_at: None,
                 })
                 .is_err());
             input.arm([Left, Q].into());
@@ -1302,6 +1460,7 @@ mod tests {
                 generation: 0,
                 epoch: 1,
                 touch: t,
+                input_at: None,
             })
             .unwrap();
         }

@@ -7,6 +7,7 @@ use super::{
     proto::{validate_command_args, Response},
     CmdError, DeviceEntry, Host, Snapshot, State, WakeHandle, DEMO_TARGET,
 };
+use crate::latency::{self, LatencyReport, SegmentSummary};
 use std::{
     path::PathBuf,
     sync::mpsc::{Receiver, TryRecvError},
@@ -74,6 +75,7 @@ struct TraceState {
     samples: Vec<TraceSample>,
     stopped_reason: Option<&'static str>,
     stopped_duration_ms: Option<u64>,
+    latency: LatencyReport,
 }
 
 impl TraceState {
@@ -89,6 +91,7 @@ impl TraceState {
             samples: Vec::new(),
             stopped_reason: None,
             stopped_duration_ms: None,
+            latency: LatencyReport::default(),
         }
     }
     fn duration_ms(&self) -> u64 {
@@ -210,6 +213,7 @@ impl Runtime {
                     .push(TraceSample::from_snapshot(&snapshot, t_ms));
                 if self.trace.samples.len() >= self.trace.max_samples {
                     self.trace.stop("limit_reached");
+                    self.trace.latency = host.stop_trace_latency();
                 } else {
                     self.trace.next_due = Some(now + self.trace.interval);
                     host.request_repaint_after(self.trace.interval);
@@ -281,6 +285,7 @@ impl Runtime {
             }
             "metrics" => {
                 let snapshot = host.snapshot();
+                let latency = host.recent_latency();
                 Ok(obj(vec![
                     ("state", string(snapshot.state.as_str())),
                     ("generation", Json::UInt(snapshot.generation)),
@@ -297,6 +302,7 @@ impl Runtime {
                     ("input_armed", Json::Bool(snapshot.input_armed)),
                     ("trace_active", Json::Bool(self.trace.active)),
                     ("error", error_json(&snapshot)),
+                    ("latency", latency_json(&latency)),
                 ]))
             }
             "select" => self.select(args, host),
@@ -346,7 +352,7 @@ impl Runtime {
                 ]))
             }
             "trace-start" => self.trace_start(host),
-            "trace-stop" => self.trace_stop(),
+            "trace-stop" => self.trace_stop(host),
             "close" => {
                 let snapshot = host.snapshot();
                 Ok(obj(vec![
@@ -368,6 +374,7 @@ impl Runtime {
         }
         let snapshot = host.snapshot();
         let now = Instant::now();
+        host.start_trace_latency();
         self.trace.started_once = true;
         self.trace.active = true;
         self.trace.started_at = Some(now);
@@ -375,12 +382,14 @@ impl Runtime {
         self.trace.next_due = Some(now + self.trace.interval);
         self.trace.stopped_reason = None;
         self.trace.stopped_duration_ms = None;
+        self.trace.latency = LatencyReport::default();
         self.trace.samples.clear();
         self.trace
             .samples
             .push(TraceSample::from_snapshot(&snapshot, 0));
         if self.trace.samples.len() >= self.trace.max_samples {
             self.trace.stop("limit_reached");
+            self.trace.latency = host.stop_trace_latency();
         } else {
             host.request_repaint_after(self.trace.interval);
         }
@@ -401,14 +410,17 @@ impl Runtime {
         ]))
     }
 
-    fn trace_stop(&mut self) -> Result<Json, CmdError> {
+    fn trace_stop(&mut self, host: &mut dyn Host) -> Result<Json, CmdError> {
         if !self.trace.started_once {
             return Err(CmdError::new(
                 "trace_not_active",
                 "no trace has been started",
             ));
         }
-        self.trace.stop("requested");
+        if self.trace.active {
+            self.trace.stop("requested");
+            self.trace.latency = host.stop_trace_latency();
+        }
         Ok(obj(vec![
             ("active", Json::Bool(false)),
             (
@@ -426,6 +438,7 @@ impl Runtime {
             ),
             ("duration_ms", Json::UInt(self.trace.duration_ms())),
             ("sample_count", Json::UInt(self.trace.samples.len() as u64)),
+            ("latency", latency_json(&self.trace.latency)),
             (
                 "samples",
                 arr(self
@@ -502,6 +515,40 @@ impl Runtime {
             ("input_armed", Json::Bool(snapshot.input_armed)),
         ]))
     }
+}
+
+fn latency_json(report: &LatencyReport) -> Json {
+    obj(vec![
+        ("window_samples", Json::UInt(latency::WINDOW_SAMPLES as u64)),
+        ("decode_call", segment_json(&report.decode_call)),
+        (
+            "decoded_to_publish",
+            segment_json(&report.decoded_to_publish),
+        ),
+        (
+            "publish_to_prepare",
+            segment_json(&report.publish_to_prepare),
+        ),
+        ("prepare_to_paint", segment_json(&report.prepare_to_paint)),
+        ("publish_to_paint", segment_json(&report.publish_to_paint)),
+        (
+            "armed_input_to_control_write",
+            segment_json(&report.armed_input_to_control_write),
+        ),
+        (
+            "oldest_mapped_message_to_dispatch",
+            segment_json(&report.oldest_mapped_message_to_dispatch),
+        ),
+    ])
+}
+
+fn segment_json(summary: &SegmentSummary) -> Json {
+    obj(vec![
+        ("samples", Json::UInt(summary.samples)),
+        ("p50_us", summary.p50_us.map_or(Json::Null, Json::UInt)),
+        ("p95_us", summary.p95_us.map_or(Json::Null, Json::UInt)),
+        ("max_us", summary.max_us.map_or(Json::Null, Json::UInt)),
+    ])
 }
 
 fn device_or_null(device: Option<&DeviceEntry>) -> Json {

@@ -13,6 +13,7 @@ mod runtime;
 pub use proto::{ErrorInfo, Response};
 pub use runtime::Runtime;
 
+use crate::latency::LatencyReport;
 use json::{obj, string, Json};
 use std::{
     ffi::{OsStr, OsString},
@@ -187,6 +188,9 @@ pub trait Host {
     fn back(&mut self) -> Result<(), CmdError>;
     fn close(&mut self) -> Result<(), CmdError>;
     fn request_repaint_after(&self, delay: Duration);
+    fn recent_latency(&mut self) -> LatencyReport;
+    fn start_trace_latency(&mut self);
+    fn stop_trace_latency(&mut self) -> LatencyReport;
 }
 
 type WakeCallback = Arc<dyn Fn() + Send + Sync>;
