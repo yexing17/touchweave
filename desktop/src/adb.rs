@@ -42,6 +42,36 @@ impl VideoBitrate {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VideoResolution {
+    #[default]
+    Native,
+    LongEdge1600,
+}
+impl VideoResolution {
+    pub const DEFAULT: Self = Self::Native;
+    pub const ALL: [Self; 2] = [Self::Native, Self::LongEdge1600];
+    pub const fn max_size(self) -> u32 {
+        match self {
+            Self::Native => 0,
+            Self::LongEdge1600 => 1600,
+        }
+    }
+    pub const fn from_max_size(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Native),
+            1600 => Some(Self::LongEdge1600),
+            _ => None,
+        }
+    }
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Native => "原生",
+            Self::LongEdge1600 => "长边 ≤1600",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Device {
     // Only used for selection revalidation, never logged or persisted.
@@ -231,10 +261,20 @@ impl Tunnel {
     ) -> io::Result<(Self, TcpStream, TcpStream)> {
         Self::open_with_bitrate(dir, device, VideoBitrate::Mbps8, canceled)
     }
+    #[allow(dead_code)]
     pub fn open_with_bitrate(
         dir: &Path,
         device: &Device,
         bitrate: VideoBitrate,
+        canceled: impl Fn() -> bool,
+    ) -> io::Result<(Self, TcpStream, TcpStream)> {
+        Self::open_with_video(dir, device, bitrate, VideoResolution::Native, canceled)
+    }
+    pub fn open_with_video(
+        dir: &Path,
+        device: &Device,
+        bitrate: VideoBitrate,
+        resolution: VideoResolution,
         canceled: impl Fn() -> bool,
     ) -> io::Result<(Self, TcpStream, TcpStream)> {
         if canceled() {
@@ -296,26 +336,28 @@ impl Tunnel {
         if canceled() {
             return Err(cancelled_error());
         }
-        let bitrate_arg = format!("video_bit_rate={}", bitrate.bps());
+        let mut args = vec![
+            "shell".to_owned(),
+            format!("CLASSPATH={remote}"),
+            "app_process".to_owned(),
+            "/".to_owned(),
+            "com.genymobile.scrcpy.Server".to_owned(),
+            "4.0".to_owned(),
+            format!("scid={sid}"),
+            "tunnel_forward=true".to_owned(),
+            "audio=false".to_owned(),
+            "power_on=false".to_owned(),
+            "video_codec=h264".to_owned(),
+            "max_fps=60".to_owned(),
+            format!("video_bit_rate={}", bitrate.bps()),
+        ];
+        if resolution.max_size() != 0 {
+            args.push(format!("max_size={}", resolution.max_size()));
+        }
+        args.extend(["send_device_meta=false", "clipboard_autosync=false"].map(str::to_owned));
         tunnel.server = Some(
             adb(dir, Some(id))
-                .args([
-                    "shell",
-                    &format!("CLASSPATH={remote}"),
-                    "app_process",
-                    "/",
-                    "com.genymobile.scrcpy.Server",
-                    "4.0",
-                    &format!("scid={sid}"),
-                    "tunnel_forward=true",
-                    "audio=false",
-                    "power_on=false",
-                    "video_codec=h264",
-                    "max_fps=60",
-                    &bitrate_arg,
-                    "send_device_meta=false",
-                    "clipboard_autosync=false",
-                ])
+                .args(args)
                 .stdout(Stdio::null())
                 .spawn()?,
         );
@@ -1072,6 +1114,89 @@ other tcp:45678 localabstract:scrcpy_ab12
                 "32000000".to_owned()
             ]
         );
+    }
+    #[test]
+    fn fake_adb_receives_max_size_1600_and_native_omits_it() {
+        let Some(env) = FakeEnv::new("max-size") else {
+            eprintln!("skipped: staged scrcpy-server unavailable");
+            return;
+        };
+        assert_eq!(VideoResolution::DEFAULT, VideoResolution::Native);
+        assert_eq!(VideoResolution::Native.max_size(), 0);
+        assert_eq!(VideoResolution::LongEdge1600.max_size(), 1600);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        env.configure(port, &[("server_loop_ms", "5000")]);
+        let servers = thread::spawn(move || {
+            let mut streams = Vec::new();
+            for _ in 0..2 {
+                let (mut video, _) = listener.accept().unwrap();
+                video.write_all(&[0]).unwrap();
+                video.flush().unwrap();
+                let (control, _) = listener.accept().unwrap();
+                streams.push((video, control));
+            }
+            streams
+        });
+        let mut accepted = Vec::new();
+        for resolution in [VideoResolution::LongEdge1600, VideoResolution::Native] {
+            let _ = fs::remove_file(env.state("server-started"));
+            let result = Tunnel::open_with_video(
+                &env.dir,
+                &fake_device(),
+                VideoBitrate::Mbps24,
+                resolution,
+                || false,
+            );
+            let (tunnel, video, control) =
+                result.unwrap_or_else(|e| panic!("{resolution:?} open failed: {e}"));
+            assert!(
+                wait_for_path(&env.state("server-started"), Duration::from_secs(2)),
+                "fake server never started for {resolution:?}"
+            );
+            accepted.push((video, control));
+            drop(tunnel);
+        }
+        drop(accepted);
+        drop(servers.join().unwrap());
+        let log = env.invocations();
+        let launches: Vec<_> = log
+            .iter()
+            .filter(|line| line.contains("com.genymobile.scrcpy.Server 4.0"))
+            .collect();
+        assert_eq!(launches.len(), 2, "{log:?}");
+        let low_latency = launches[0];
+        assert_eq!(
+            low_latency.matches("max_size=").count(),
+            1,
+            "low latency must add exactly one max_size: {low_latency}"
+        );
+        assert!(
+            low_latency
+                .split_whitespace()
+                .any(|arg| arg == "max_size=1600"),
+            "missing max_size=1600: {low_latency}"
+        );
+        assert!(low_latency.contains("video_codec=h264"), "{low_latency}");
+        assert!(low_latency.contains("max_fps=60"), "{low_latency}");
+        assert!(
+            low_latency.contains("video_bit_rate=24000000"),
+            "{low_latency}"
+        );
+        let native = launches[1];
+        assert!(
+            !native.contains("max_size="),
+            "native launch must stay unchanged: {native}"
+        );
+        assert!(native.contains("video_codec=h264"), "{native}");
+        assert!(native.contains("max_fps=60"), "{native}");
+        assert!(native.contains("video_bit_rate=24000000"), "{native}");
+        for forbidden in ["shell wm", "shell settings", "setprop", "surfaceflinger"] {
+            assert!(
+                !has_invocation_containing(&log, forbidden),
+                "must not modify phone settings with {forbidden}: {log:?}"
+            );
+        }
     }
     #[test]
     fn enumeration() {

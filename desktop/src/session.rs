@@ -1,5 +1,5 @@
 use crate::{
-    adb::{Device, Tunnel, VideoBitrate},
+    adb::{Device, Tunnel, VideoBitrate, VideoResolution},
     protocol::{Action, Size, Touch},
     video::{self, Frame},
 };
@@ -133,13 +133,16 @@ impl Session {
         dir: PathBuf,
         device: Option<Device>,
         bitrate: VideoBitrate,
+        resolution: VideoResolution,
     ) -> Self {
         let start = Instant::now();
         let demo = device.is_none();
         Self::launch(ctx, start, demo, move |shared, rx| {
             if let Some(device) = device {
                 let (guard, video, control) =
-                    Tunnel::open_with_bitrate(&dir, &device, bitrate, || shared.canceled())?;
+                    Tunnel::open_with_video(&dir, &device, bitrate, resolution, || {
+                        shared.canceled()
+                    })?;
                 let result = pump(shared, &dir, video, control, rx);
                 drop(guard);
                 result

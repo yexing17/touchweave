@@ -30,6 +30,16 @@ fn cli_parses_all_documented_commands_and_timeout() {
             "select",
             &["demo"][..],
         ),
+        (
+            &["--cli", "demo", "select", "42", "--max-size", "1600"][..],
+            "select",
+            &["42", "--max-size", "1600"][..],
+        ),
+        (
+            &["--cli", "demo", "select", "42", "--max-size", "0"][..],
+            "select",
+            &["42", "--max-size", "0"][..],
+        ),
         (&["--cli", "demo", "stop"][..], "stop", &[][..]),
         (&["--cli", "demo", "back"][..], "back", &[][..]),
         (&["--cli", "demo", "capture"][..], "capture", &[][..]),
@@ -79,6 +89,19 @@ fn cli_rejects_missing_options_and_bad_usage() {
         &["--cli", "bad/name", "status"][..],
         &["--cli", "demo", "select"][..],
         &["--cli", "demo", "select", "1", "2"][..],
+        &["--cli", "demo", "select", "42", "--max-size"][..],
+        &["--cli", "demo", "select", "42", "--max-size", "1200"][..],
+        &["--cli", "demo", "select", "42", "--max-size", "abc"][..],
+        &[
+            "--cli",
+            "demo",
+            "select",
+            "42",
+            "--max-size",
+            "1600",
+            "extra",
+        ][..],
+        &["--cli", "demo", "select", "--max-size", "1600", "42"][..],
         &["--cli", "demo", "status", "extra"][..],
         &["--cli", "demo", "bogus"][..],
         &["--cli", "demo", "--timeout-ms", "99", "status"][..],
@@ -221,6 +244,8 @@ struct FakeHost {
     snapshot: Snapshot,
     devices: Vec<DeviceEntry>,
     selected: Vec<String>,
+    selected_max_size: Vec<Option<u32>>,
+    resolution_choice: u32,
     stopped: usize,
     backed: usize,
     closed: usize,
@@ -251,7 +276,7 @@ impl Host for FakeHost {
             planes: [&f.planes[0], &f.planes[1], &f.planes[2]],
         })
     }
-    fn select_target(&mut self, target: &str) -> Result<(), diag::CmdError> {
+    fn select_target(&mut self, target: &str, max_size: Option<u32>) -> Result<(), diag::CmdError> {
         let Some(entry) = self
             .devices
             .iter()
@@ -261,9 +286,11 @@ impl Host for FakeHost {
             return Err(diag::CmdError::new("unknown_target", "target not found"));
         };
         self.selected.push(target.to_owned());
+        self.selected_max_size.push(max_size);
         self.snapshot.generation += 1;
         self.snapshot.current_device = Some(entry);
         self.snapshot.bitrate_mbps = Some(24);
+        self.snapshot.max_size = Some(max_size.unwrap_or(self.resolution_choice));
         self.snapshot.state = State::Preview;
         self.snapshot.session_active = true;
         self.snapshot.input_armed = false;
@@ -286,6 +313,7 @@ impl Host for FakeHost {
         self.snapshot.frozen = false;
         self.snapshot.current_device = None;
         self.snapshot.bitrate_mbps = None;
+        self.snapshot.max_size = None;
         self.snapshot.decoded_frames = 0;
         self.snapshot.painted_frames = 0;
         self.snapshot.skipped_frames = 0;
@@ -412,6 +440,10 @@ fn devices_status_metrics_roundtrip_with_redacted_envelope() {
         status.data.get("current_device"),
         Some(diag::json::Json::Null)
     ));
+    assert!(matches!(
+        status.data.get("max_size"),
+        Some(diag::json::Json::Null)
+    ));
     assert_eq!(status.data.get_str("error"), None);
     assert!(matches!(
         status.data.get("error"),
@@ -475,6 +507,51 @@ fn select_binds_unique_listed_target_and_enters_readonly_preview() {
     );
     assert_eq!(status.data.get("generation").unwrap().as_u64(), Some(1));
     assert_eq!(status.data.get("bitrate_mbps").unwrap().as_u64(), Some(24));
+    assert_eq!(status.data.get("max_size").unwrap().as_u64(), Some(0));
+}
+
+#[test]
+fn select_explicit_max_size_applies_only_to_that_session_and_status_reports_native_zero() {
+    let base = TempBase::new("select-max-size");
+    let wake = WakeHandle::new();
+    let mut host = FakeHost {
+        snapshot: Snapshot::default(),
+        devices: vec![DeviceEntry::new(1, "device", true)],
+        ..Default::default()
+    };
+    let mut runtime = Runtime::start_in("s4", base.path(), wake).expect("runtime");
+    let resp = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "s4",
+        "select",
+        &["1", "--max-size", "1600"],
+    );
+    assert!(resp.ok, "{}", resp.to_json().to_json_string());
+    assert_eq!(host.selected_max_size, [Some(1600)]);
+    assert_eq!(resp.data.get("max_size").unwrap().as_u64(), Some(1600));
+    let status = call_ipc(&mut runtime, &mut host, base.path(), "s4", "status", &[]);
+    assert_eq!(status.data.get("max_size").unwrap().as_u64(), Some(1600));
+
+    // A plain select keeps the GUI's own choice; the CLI override was session-only.
+    let again = call_ipc(&mut runtime, &mut host, base.path(), "s4", "select", &["1"]);
+    assert!(again.ok, "{}", again.to_json().to_json_string());
+    assert_eq!(host.selected_max_size, [Some(1600), None]);
+    assert_eq!(again.data.get("max_size").unwrap().as_u64(), Some(0));
+    let status = call_ipc(&mut runtime, &mut host, base.path(), "s4", "status", &[]);
+    assert_eq!(status.data.get("max_size").unwrap().as_u64(), Some(0));
+
+    let native = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "s4",
+        "select",
+        &["1", "--max-size", "0"],
+    );
+    assert!(native.ok);
+    assert_eq!(native.data.get("max_size").unwrap().as_u64(), Some(0));
 }
 
 #[test]
@@ -952,6 +1029,19 @@ fn malformed_and_invalid_requests_rejected_or_ignored_without_host_side_effects(
     assert!(!extra.ok);
     assert_eq!(
         extra.error.as_ref().map(|e| e.code.as_str()),
+        Some("bad_arguments")
+    );
+    let bad_max = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "bad",
+        "select",
+        &["demo", "--max-size", "1200"],
+    );
+    assert!(!bad_max.ok);
+    assert_eq!(
+        bad_max.error.as_ref().map(|e| e.code.as_str()),
         Some("bad_arguments")
     );
     let key = call_ipc(&mut runtime, &mut host, base.path(), "bad", "key", &["A"]);

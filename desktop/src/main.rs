@@ -11,7 +11,7 @@ mod video;
 #[cfg(test)]
 mod input_tests;
 
-use adb::VideoBitrate;
+use adb::{VideoBitrate, VideoResolution};
 use alt::{install_alt_hook, AltCapture, AltEdge};
 use eframe::egui::{
     self, vec2, Align2, Button, Color32, FontId, Key, Rect, RichText, Sense, Stroke,
@@ -215,11 +215,13 @@ fn main() -> eframe::Result {
                 previous_focus: false,
                 usb_bitrate: VideoBitrate::DEFAULT_USB,
                 wifi_bitrate: VideoBitrate::DEFAULT_WIFI,
+                resolution: VideoResolution::DEFAULT,
                 quality_open: false,
                 diag: diag_runtime,
                 diag_generation: 0,
                 diag_current: None,
                 diag_bitrate_mbps: None,
+                diag_max_size: None,
             }))
         }),
     );
@@ -318,9 +320,20 @@ fn bitrate_button_label(usb: bool, option: VideoBitrate) -> String {
     };
     format!("{transport} {}{suffix}", option.label())
 }
-fn reset_bitrates(usb_bitrate: &mut VideoBitrate, wifi_bitrate: &mut VideoBitrate) {
+fn resolution_button_label(option: VideoResolution) -> &'static str {
+    match option {
+        VideoResolution::Native => "原生（默认）",
+        VideoResolution::LongEdge1600 => "长边 ≤1600 低延迟",
+    }
+}
+fn reset_video_options(
+    usb_bitrate: &mut VideoBitrate,
+    wifi_bitrate: &mut VideoBitrate,
+    resolution: &mut VideoResolution,
+) {
     *usb_bitrate = VideoBitrate::DEFAULT_USB;
     *wifi_bitrate = VideoBitrate::DEFAULT_WIFI;
+    *resolution = VideoResolution::DEFAULT;
 }
 fn bitrate_row(ui: &mut egui::Ui, usb: bool, selected: &mut VideoBitrate) {
     ui.horizontal_wrapped(|ui| {
@@ -337,43 +350,62 @@ fn bitrate_row(ui: &mut egui::Ui, usb: bool, selected: &mut VideoBitrate) {
         }
     });
 }
+fn resolution_row(ui: &mut egui::Ui, selected: &mut VideoResolution) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("投屏分辨率").strong());
+        for option in VideoResolution::ALL {
+            let label = resolution_button_label(option);
+            let button = if *selected == option {
+                Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(BLUE)
+            } else {
+                Button::new(label)
+            };
+            let hover = match option {
+                VideoResolution::Native => "保持设备原生分辨率，不改变已有清晰度（默认）",
+                VideoResolution::LongEdge1600 => "长边限制为 1600 像素以降低延迟，小字会变软",
+            };
+            if ui.add(button).on_hover_text(hover).clicked() {
+                *selected = option;
+            }
+        }
+    });
+}
 fn quality_panel(
     ui: &mut egui::Ui,
     open: &mut bool,
     usb_bitrate: &mut VideoBitrate,
     wifi_bitrate: &mut VideoBitrate,
+    resolution: &mut VideoResolution,
 ) {
     card().inner_margin(8).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.;
             let toggle = if *open {
-                "▾ 视频码率"
+                "▾ 视频码率与投屏分辨率"
             } else {
-                "▸ 视频码率"
+                "▸ 视频码率与投屏分辨率"
             };
             if ui
                 .add(Button::new(RichText::new(toggle).strong()))
-                .on_hover_text("展开或收起码率选项；8 Mbps 随时可选")
+                .on_hover_text(
+                    "展开或收起码率与投屏分辨率选项；USB 推荐 24 Mbps · 无线默认 8 Mbps；8 Mbps 随时可选",
+                )
                 .clicked()
             {
                 *open = !*open;
             }
             ui.label(RichText::new("H.264 · 最高 60 FPS").size(13.).color(MUTED));
             ui.label(
-                RichText::new("USB 推荐 24 Mbps · 无线默认 8 Mbps")
-                    .size(13.)
-                    .color(BLUE)
-                    .strong(),
-            );
-            ui.label(
                 RichText::new(format!(
-                    "当前 USB {} / 无线 {} Mbps",
+                    "当前 USB {} / 无线 {} Mbps · 分辨率 {}",
                     usb_bitrate.mbps(),
-                    wifi_bitrate.mbps()
+                    wifi_bitrate.mbps(),
+                    resolution.label()
                 ))
                 .size(13.)
-                .color(MUTED),
+                .color(BLUE)
+                .strong(),
             );
         });
         if *open {
@@ -386,18 +418,27 @@ fn quality_panel(
             );
             bitrate_row(ui, true, usb_bitrate);
             bitrate_row(ui, false, wifi_bitrate);
+            resolution_row(ui, resolution);
+            ui.label(
+                RichText::new(
+                    "原生保持设备原分辨率，不改变已有清晰度；长边 ≤1600 可降低延迟，但小字会变软。分辨率更改后需重选设备生效，当前会话保持启动时的分辨率。",
+                )
+                .size(13.)
+                .color(MUTED),
+            );
             ui.horizontal(|ui| {
                 let is_default = *usb_bitrate == VideoBitrate::DEFAULT_USB
-                    && *wifi_bitrate == VideoBitrate::DEFAULT_WIFI;
+                    && *wifi_bitrate == VideoBitrate::DEFAULT_WIFI
+                    && *resolution == VideoResolution::DEFAULT;
                 if ui
                     .add_enabled(!is_default, Button::new("恢复默认"))
-                    .on_hover_text("USB 24 Mbps，无线 8 Mbps")
+                    .on_hover_text("USB 24 Mbps，无线 8 Mbps，分辨率原生")
                     .clicked()
                 {
-                    reset_bitrates(usb_bitrate, wifi_bitrate);
+                    reset_video_options(usb_bitrate, wifi_bitrate, resolution);
                 }
                 ui.label(
-                    RichText::new("默认：USB 24 Mbps · 无线 8 Mbps")
+                    RichText::new("默认：USB 24 Mbps · 无线 8 Mbps · 分辨率原生")
                         .size(13.)
                         .color(MUTED),
                 );
@@ -444,11 +485,13 @@ struct Desktop {
     previous_focus: bool,
     usb_bitrate: VideoBitrate,
     wifi_bitrate: VideoBitrate,
+    resolution: VideoResolution,
     quality_open: bool,
     diag: Option<diag::Runtime>,
     diag_generation: u64,
     diag_current: Option<diag::DeviceEntry>,
     diag_bitrate_mbps: Option<u32>,
+    diag_max_size: Option<u32>,
 }
 impl Desktop {
     fn discover(&mut self, ctx: &egui::Context) {
@@ -488,6 +531,14 @@ impl Desktop {
         ctx.request_repaint_after(Duration::from_millis(500));
     }
     fn select(&mut self, ctx: &egui::Context, d: Option<adb::Device>) {
+        self.select_with_resolution(ctx, d, None);
+    }
+    fn select_with_resolution(
+        &mut self,
+        ctx: &egui::Context,
+        d: Option<adb::Device>,
+        resolution: Option<VideoResolution>,
+    ) {
         self.stop();
         if let Some(s) = &self.session {
             self.draining.push(s.watch());
@@ -517,13 +568,21 @@ impl Desktop {
         let bitrate = d.as_ref().map_or(VideoBitrate::Mbps8, |d| {
             bitrate_for(d.usb, self.usb_bitrate, self.wifi_bitrate)
         });
+        let resolution = resolution.unwrap_or(self.resolution);
         self.diag_generation = self.diag_generation.saturating_add(1);
         self.diag_current = Some(match &d {
             Some(device) => diag::DeviceEntry::new(device.transport, &device.status, device.usb),
             None => diag::DeviceEntry::demo(),
         });
         self.diag_bitrate_mbps = Some(bitrate.mbps());
-        self.session = Some(Session::start(ctx.clone(), self.dir.clone(), d, bitrate));
+        self.diag_max_size = Some(resolution.max_size());
+        self.session = Some(Session::start(
+            ctx.clone(),
+            self.dir.clone(),
+            d,
+            bitrate,
+            resolution,
+        ));
         self.draining.retain(|watch| !watch.finished());
         ctx.request_repaint();
     }
@@ -581,6 +640,7 @@ impl Desktop {
                         &mut self.quality_open,
                         &mut self.usb_bitrate,
                         &mut self.wifi_bitrate,
+                        &mut self.resolution,
                     );
                     ui.add_space(2.);
                 }
@@ -1049,6 +1109,11 @@ impl diag::Host for DiagHost<'_> {
             } else {
                 None
             },
+            max_size: if active {
+                self.desktop.diag_max_size
+            } else {
+                None
+            },
             session_active: active,
             input_armed: self.desktop.input.armed(),
             frozen: self.desktop.frozen,
@@ -1091,7 +1156,14 @@ impl diag::Host for DiagHost<'_> {
             planes: [&frame.planes[0], &frame.planes[1], &frame.planes[2]],
         })
     }
-    fn select_target(&mut self, target: &str) -> Result<(), diag::CmdError> {
+    fn select_target(&mut self, target: &str, max_size: Option<u32>) -> Result<(), diag::CmdError> {
+        let resolution = match max_size {
+            Some(value) => Some(
+                VideoResolution::from_max_size(value)
+                    .ok_or_else(|| diag::CmdError::new("bad_arguments", "unsupported max_size"))?,
+            ),
+            None => None,
+        };
         if target == diag::DEMO_TARGET {
             if !self.desktop.offline {
                 return Err(diag::CmdError::new(
@@ -1099,7 +1171,8 @@ impl diag::Host for DiagHost<'_> {
                     "offline demo is not listed",
                 ));
             }
-            self.desktop.select(self.ctx, None);
+            self.desktop
+                .select_with_resolution(self.ctx, None, resolution);
             return Ok(());
         }
         let matches: Vec<adb::Device> = self
@@ -1121,7 +1194,8 @@ impl diag::Host for DiagHost<'_> {
                 "target does not match exactly one listed device",
             ));
         }
-        self.desktop.select(self.ctx, Some(matches[0].clone()));
+        self.desktop
+            .select_with_resolution(self.ctx, Some(matches[0].clone()), resolution);
         Ok(())
     }
     fn stop(&mut self) -> Result<(), diag::CmdError> {
@@ -1245,21 +1319,92 @@ fn video_bitrate_defaults_and_follows_device_transport() {
     assert_eq!(bitrate_button_label(true, Mbps24), "USB 24 Mbps（推荐）");
     assert_eq!(bitrate_button_label(false, Mbps8), "无线 8 Mbps（默认）");
     assert_eq!(bitrate_button_label(false, Mbps32), "无线 32 Mbps");
-    let (mut usb, mut wifi) = (Mbps8, Mbps32);
-    reset_bitrates(&mut usb, &mut wifi);
+    let (mut usb, mut wifi, mut resolution) = (Mbps8, Mbps32, VideoResolution::LongEdge1600);
+    reset_video_options(&mut usb, &mut wifi, &mut resolution);
     assert_eq!(
-        (usb, wifi),
-        (VideoBitrate::DEFAULT_USB, VideoBitrate::DEFAULT_WIFI)
+        (usb, wifi, resolution),
+        (
+            VideoBitrate::DEFAULT_USB,
+            VideoBitrate::DEFAULT_WIFI,
+            VideoResolution::Native
+        )
     );
 }
 
 #[test]
+fn resolution_defaults_to_native_and_labels_and_reset_are_explicit() {
+    use VideoBitrate::{Mbps24, Mbps8};
+    use VideoResolution::*;
+    assert_eq!(VideoResolution::DEFAULT, Native);
+    assert_eq!(VideoResolution::ALL, [Native, LongEdge1600]);
+    assert_eq!(
+        VideoResolution::ALL.map(VideoResolution::max_size),
+        [0, 1600]
+    );
+    assert_eq!(Native.label(), "原生");
+    assert_eq!(LongEdge1600.label(), "长边 ≤1600");
+    assert_eq!(resolution_button_label(Native), "原生（默认）");
+    assert_eq!(resolution_button_label(LongEdge1600), "长边 ≤1600 低延迟");
+    assert_eq!(VideoResolution::from_max_size(0), Some(Native));
+    assert_eq!(VideoResolution::from_max_size(1600), Some(LongEdge1600));
+    assert_eq!(VideoResolution::from_max_size(1200), None);
+    let (mut usb, mut wifi, mut resolution) = (Mbps24, Mbps8, LongEdge1600);
+    reset_video_options(&mut usb, &mut wifi, &mut resolution);
+    assert_eq!((usb, wifi, resolution), (Mbps24, Mbps8, Native));
+}
+
+#[test]
+fn same_layout_normalizes_to_actual_video_frame_and_wire_control_packet() {
+    use protocol::Action;
+    let mut wide = Input::default();
+    wide.arm(Default::default());
+    let mut narrow = Input::default();
+    narrow.arm(Default::default());
+    let from_wide = wide.change(Bind::Q, true, [2400, 1080], &DEFAULTS);
+    let from_narrow = narrow.change(Bind::Q, true, [1600, 720], &DEFAULTS);
+    assert_eq!(from_wide.len(), 1);
+    assert_eq!(from_narrow.len(), 1);
+    let (wide_touch, narrow_touch) = (from_wide[0], from_narrow[0]);
+    assert_eq!(wide_touch.size, [2400, 1080]);
+    assert_eq!(narrow_touch.size, [1600, 720]);
+    let uv = DEFAULTS[BUTTONS.iter().position(|b| *b == Bind::Q).unwrap()];
+    for (touch, size) in [(&wide_touch, [2400u32, 1080]), (&narrow_touch, [1600, 720])] {
+        let expected = [
+            (uv[0] * (size[0] - 1) as f32).round() as u32,
+            (uv[1] * (size[1] - 1) as f32).round() as u32,
+        ];
+        assert_eq!(touch.xy, expected, "{size:?}");
+        let relative = [
+            touch.xy[0] as f32 / (touch.size[0] - 1) as f32,
+            touch.xy[1] as f32 / (touch.size[1] - 1) as f32,
+        ];
+        assert!((relative[0] - uv[0]).abs() < 0.001);
+        assert!((relative[1] - uv[1]).abs() < 0.001);
+    }
+    let wire = narrow_touch.wire();
+    assert_eq!(wire.len(), 32);
+    assert_eq!(wire[0], 2);
+    assert_eq!(wire[1], Action::Down as u8);
+    assert_eq!(&wire[10..14], &narrow_touch.xy[0].to_be_bytes());
+    assert_eq!(&wire[14..18], &narrow_touch.xy[1].to_be_bytes());
+    assert_eq!(&wire[18..20], &1600u16.to_be_bytes());
+    assert_eq!(&wire[20..22], &720u16.to_be_bytes());
+    assert_eq!(&wire[22..24], &[255, 255]);
+}
+
+#[test]
 fn quality_panel_stays_compact_and_device_selection_remains_visible() {
-    fn probe(width: f32, height: f32, open: bool) -> (bool, bool, f32, f32) {
+    fn probe(
+        width: f32,
+        height: f32,
+        open: bool,
+        resolution: VideoResolution,
+    ) -> (bool, bool, f32, f32) {
         let ctx = egui::Context::default();
         style(&ctx);
         let mut usb = VideoBitrate::DEFAULT_USB;
         let mut wifi = VideoBitrate::DEFAULT_WIFI;
+        let mut resolution = resolution;
         let mut open = open;
         let mut device_visible = false;
         let mut demo_visible = false;
@@ -1294,7 +1439,7 @@ fn quality_panel_stays_compact_and_device_selection_remains_visible() {
                         .show(ui, |ui| {
                             let clip = ui.clip_rect();
                             let top = ui.cursor().top();
-                            quality_panel(ui, &mut open, &mut usb, &mut wifi);
+                            quality_panel(ui, &mut open, &mut usb, &mut wifi, &mut resolution);
                             panel_height = ui.cursor().top() - top;
                             ui.add_space(2.);
                             card().show(ui, |ui| {
@@ -1344,24 +1489,38 @@ fn quality_panel_stays_compact_and_device_selection_remains_visible() {
         (device_visible, demo_visible, panel_height, overflow)
     }
     for (w, h) in [(720., 470.), (1110., 680.)] {
-        let (device_visible, demo_visible, panel_height, overflow) = probe(w, h, false);
+        for resolution in [VideoResolution::Native, VideoResolution::LongEdge1600] {
+            let (device_visible, demo_visible, panel_height, overflow) =
+                probe(w, h, false, resolution);
+            assert!(
+                device_visible,
+                "{w}x{h} {resolution:?}: collapsed quality panel hid device button (panel {panel_height}px)"
+            );
+            assert!(
+                demo_visible,
+                "{w}x{h} {resolution:?}: offline demo card hidden"
+            );
+            assert!(
+                overflow <= 0.5,
+                "{w}x{h} {resolution:?}: horizontal overflow {overflow}"
+            );
+            assert!(
+                panel_height <= 70.,
+                "{w}x{h} {resolution:?}: panel height {panel_height}px"
+            );
+        }
+    }
+    for resolution in [VideoResolution::Native, VideoResolution::LongEdge1600] {
+        let (_, _, expanded_height, overflow) = probe(720., 470., true, resolution);
         assert!(
-            device_visible,
-            "{w}x{h}: collapsed quality panel hid device button (panel {panel_height}px)"
+            expanded_height > 80.,
+            "{resolution:?}: expanded options did not render: {expanded_height}px"
         );
-        assert!(demo_visible, "{w}x{h}: offline demo card hidden");
-        assert!(overflow <= 0.5, "{w}x{h}: horizontal overflow {overflow}");
         assert!(
-            panel_height <= 70.,
-            "{w}x{h}: panel height {panel_height}px"
+            overflow <= 0.5,
+            "{resolution:?}: expanded panel overflow {overflow}"
         );
     }
-    let (_, _, expanded_height, overflow) = probe(720., 470., true);
-    assert!(
-        expanded_height > 80.,
-        "expanded options did not render: {expanded_height}px"
-    );
-    assert!(overflow <= 0.5, "expanded panel overflow {overflow}");
 }
 
 #[test]
