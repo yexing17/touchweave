@@ -162,6 +162,17 @@ def layer_compile(args, platform_info):
             else report_lib.failed_check("ci_report_tests", "CI 报告逻辑测试失败（退出码 %s）：%s" % (rc, short_reason(out)), duration_ms=dur)
         )
 
+        perf_test = REPO / "desktop" / "tests" / "test_perf_report.py"
+        if perf_test.is_file():
+            rc, out, dur = run_process([sys.executable, "-B", "-I", str(perf_test)], timeout=180)
+            checks.append(
+                report_lib.passed_check("python_perf_report_tests", duration_ms=dur)
+                if rc == 0
+                else report_lib.failed_check("python_perf_report_tests", "性能报告 Python 回归失败（退出码 %s）：%s" % (rc, short_reason(out)), duration_ms=dur)
+            )
+        else:
+            checks.append(report_lib.untested_check("python_perf_report_tests", "desktop/tests/test_perf_report.py 未找到，未执行性能报告 Python 回归"))
+
         fmt_cmd = cargo_cmd("fmt", "--manifest-path", "desktop/Cargo.toml", "--all", "--", "--check")
         rc, out, dur = run_process(fmt_cmd, timeout=180)
         checks.append(
