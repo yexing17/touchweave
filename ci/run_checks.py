@@ -6,6 +6,7 @@ missing FFmpeg fixtures, unsupported legacy runtime, real device, etc.) is
 recorded explicitly in the sanitized JSON report and never counted as passed.
 """
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -288,15 +289,20 @@ def layer_synthetic(args, platform_info):
     return report_lib.make_layer("synthetic", "合成协议、版本与组合键回归", checks)
 
 
-def stage_deps_status():
-    stage = REPO / "desktop" / "target" / "m0-win64"
-    if sys.platform.startswith("win"):
-        libs = ["avcodec-62.dll", "avutil-60.dll"]
-    elif sys.platform == "darwin":
-        libs = ["libavcodec.62.dylib", "libavutil.60.dylib"]
+def stage_required_files(platform_name=None):
+    plat = sys.platform if platform_name is None else platform_name
+    if plat.startswith("win"):
+        libs = ["avcodec-62.dll", "avutil-60.dll", "swresample-6.dll"]
+    elif plat == "darwin":
+        libs = ["libavcodec.62.dylib", "libavutil.60.dylib", "libswresample.6.dylib"]
     else:
-        libs = ["libavcodec.so.62", "libavutil.so.60"]
-    required = libs + ["demo.twv"]
+        libs = ["libavcodec.so.62", "libavutil.so.60", "libswresample.so.6"]
+    return libs + ["demo.twv"]
+
+
+def stage_deps_status(platform_name=None):
+    stage = REPO / "desktop" / "target" / "m0-win64"
+    required = stage_required_files(platform_name)
     missing = [name for name in required if not (stage / name).is_file()]
     return stage, required, missing
 
@@ -443,6 +449,14 @@ def exe_path_for(stage=False):
     return base / "release" / name
 
 
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def layer_window(args, platform_info):
     checks = []
     exe = exe_path_for(False)
@@ -476,21 +490,40 @@ def layer_window(args, platform_info):
         }
 
     stage, required, missing = stage_deps_status()
-    stage_exe = exe_path_for(True)
     if missing:
         checks.append(report_lib.untested_check("window_video_smoke", "requires staged FFmpeg libraries and demo.twv; missing: %s" % ", ".join(missing)))
-    elif not stage_exe.is_file():
-        checks.append(report_lib.untested_check("window_video_smoke", "暂存目录缺少可执行文件 touchweave-m0"))
     elif not probe_ok:
         checks.append(report_lib.untested_check("window_video_smoke", "首页窗口探针未通过，跳过离线视频窗口冒烟"))
     else:
-        rc, out, dur = run_process([str(stage_exe), "--smoke"], cwd=stage, timeout=40)
-        ok = rc == 0 and "home_gpu_ms=" in out and "rendered=" in out
-        checks.append(
-            report_lib.passed_check("window_video_smoke", duration_ms=dur)
-            if ok
-            else report_lib.failed_check("window_video_smoke", "离线视频窗口冒烟失败（退出码 %s）：%s" % (rc, short_reason(out)), duration_ms=dur)
-        )
+        bundle = None
+        try:
+            release_digest = file_sha256(exe)
+            bundle = Path(tempfile.mkdtemp(prefix="touchweave-ci-window-"))
+            smoke_exe = bundle / exe.name
+            shutil.copy2(exe, smoke_exe)
+            for name in required:
+                shutil.copy2(stage / name, bundle / name)
+            if file_sha256(smoke_exe) != release_digest:
+                checks.append(report_lib.untested_check(
+                    "window_video_smoke",
+                    "当前 release 可执行文件在准备隔离副本时摘要不一致，未执行离线视频窗口冒烟",
+                ))
+            else:
+                rc, out, dur = run_process([str(smoke_exe), "--smoke"], cwd=bundle, timeout=40)
+                ok = rc == 0 and "home_gpu_ms=" in out and "rendered=" in out
+                checks.append(
+                    report_lib.passed_check("window_video_smoke", duration_ms=dur)
+                    if ok
+                    else report_lib.failed_check("window_video_smoke", "离线视频窗口冒烟失败（退出码 %s）：%s" % (rc, short_reason(out)), duration_ms=dur)
+                )
+        except OSError as exc:
+            checks.append(report_lib.untested_check(
+                "window_video_smoke",
+                "无法准备隔离冒烟副本：%s" % short_reason(str(exc)),
+            ))
+        finally:
+            if bundle is not None:
+                shutil.rmtree(bundle, ignore_errors=True)
     checks.append(report_lib.untested_check(
         "interactive_focus_scaling_ime_keyboard",
         "需要交互桌面人工或窗口自动化验证失焦停止、窗口尺寸/缩放、键盘导航与中文输入法；本层只验证窗口创建与 GPU 回读",
