@@ -572,6 +572,54 @@ fn select_explicit_max_size_applies_only_to_that_session_and_status_reports_nati
 }
 
 #[test]
+fn offline_demo_select_with_max_size_reports_status_and_back_clears_it() {
+    let base = TempBase::new("offline-max-size");
+    let wake = WakeHandle::new();
+    let mut host = FakeHost {
+        snapshot: Snapshot {
+            offline: true,
+            ..Default::default()
+        },
+        devices: vec![DeviceEntry::demo()],
+        ..Default::default()
+    };
+    let mut runtime = Runtime::start_in("s5", base.path(), wake).expect("runtime");
+    let resp = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "s5",
+        "select",
+        &["demo", "--max-size", "1600"],
+    );
+    assert!(resp.ok, "{}", resp.to_json().to_json_string());
+    assert_eq!(host.selected, ["demo"]);
+    assert_eq!(host.selected_max_size, [Some(1600)]);
+    assert_eq!(resp.data.get("max_size").unwrap().as_u64(), Some(1600));
+    let status = call_ipc(&mut runtime, &mut host, base.path(), "s5", "status", &[]);
+    assert_eq!(status.data.get_str("state"), Some("preview"));
+    assert_eq!(status.data.get("max_size").unwrap().as_u64(), Some(1600));
+
+    let plain = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "s5",
+        "select",
+        &["demo"],
+    );
+    assert!(plain.ok, "{}", plain.to_json().to_json_string());
+    assert_eq!(plain.data.get("max_size").unwrap().as_u64(), Some(0));
+    let back = call_ipc(&mut runtime, &mut host, base.path(), "s5", "back", &[]);
+    assert!(back.ok);
+    let status = call_ipc(&mut runtime, &mut host, base.path(), "s5", "status", &[]);
+    assert!(matches!(
+        status.data.get("max_size"),
+        Some(diag::json::Json::Null)
+    ));
+}
+
+#[test]
 fn select_rejects_unknown_ambiguous_and_not_ready_targets_without_mutating() {
     let base = TempBase::new("select-neg");
     let wake = WakeHandle::new();
