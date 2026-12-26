@@ -1102,3 +1102,84 @@ fn touch_fixture_is_offline_fullscreen_with_readonly_overlays() {
         );
     }
 }
+
+#[test]
+fn keyboard_mouse_fixture_is_offline_private_and_on_demand() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let path = fixtures.join("t57-input-test.html");
+    let html =
+        std::fs::read_to_string(&path).expect("standalone T57 keyboard/mouse fixture exists");
+    for forbidden in [
+        "http://",
+        "https://",
+        "fetch(",
+        "XMLHttpRequest",
+        "WebSocket",
+        "sendBeacon",
+        "localStorage",
+        "sessionStorage",
+        "indexedDB",
+        "document.cookie",
+        "navigator.",
+        "<input",
+        "<textarea",
+        "contenteditable",
+        "getUserMedia",
+        "clipboard",
+        "requestPermission",
+    ] {
+        assert!(
+            !html.contains(forbidden),
+            "fixture must not contain {forbidden:?}"
+        );
+    }
+    for required in [
+        "Content-Security-Policy",
+        "default-src 'none'",
+        "position: fixed",
+        "inset: 0",
+        "pointer-events: none",
+        "开始记录",
+        "停止并撤销观察",
+        "本地清零",
+        "不是收到抬起",
+        "pointerdown",
+        "pointermove",
+        "pointerup",
+        "pointercancel",
+        "wheel",
+        "local_stop",
+        "local_blur",
+        "local_hidden",
+        "local_pagehide",
+        "KeyW",
+        "KeyA",
+        "KeyS",
+        "KeyD",
+        "KeyQ",
+        "KeyE",
+        "KeyR",
+        "AltLeft",
+        "AltRight",
+        "ArrowLeft",
+        "ArrowRight",
+        "ArrowUp",
+        "ArrowDown",
+        "Space",
+        "document.hasFocus",
+        "orphan=1",
+        "isComposing",
+    ] {
+        assert!(html.contains(required), "fixture must contain {required:?}");
+    }
+    for script in [
+        "t57-input-test.test.mjs",
+        "t57-input-test.browser.test.mjs",
+        "browser-harness.mjs",
+    ] {
+        assert!(
+            fixtures.join(script).is_file(),
+            "fixture test {script} should exist"
+        );
+    }
+}
