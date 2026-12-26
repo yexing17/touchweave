@@ -6,6 +6,7 @@ use std::{
     io::{self, Read},
     path::Path,
     ptr,
+    time::Instant,
 };
 
 type Ptr = *mut c_void;
@@ -31,11 +32,21 @@ struct PacketPrefix {
 #[derive(Default)]
 struct PlanePool(std::sync::Mutex<[Vec<Vec<u8>>; 3]>);
 const POOL_LIMIT: usize = 3;
+
+/// Diagnostics-only timestamps carried with this decoded frame.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FrameTiming {
+    pub(crate) decode_started: Option<Instant>,
+    pub(crate) decoded_ready: Option<Instant>,
+    pub(crate) published_at: Option<Instant>,
+}
+
 pub struct Frame {
     pub size: Size,
     pub pts: u64,
     pub planes: [Vec<u8>; 3],
     pool: Option<std::sync::Arc<PlanePool>>,
+    pub(crate) timing: FrameTiming,
 }
 impl Frame {
     #[cfg(test)]
@@ -45,6 +56,7 @@ impl Frame {
             pts,
             planes,
             pool: None,
+            timing: FrameTiming::default(),
         }
     }
 }
@@ -243,6 +255,7 @@ impl Decoder {
                     pts,
                     planes,
                     pool: Some(self.pool.clone()),
+                    timing: FrameTiming::default(),
                 });
             }
         }
@@ -272,6 +285,7 @@ fn fill_plane<'a>(
 pub fn stream(
     input: &mut impl Read,
     dir: &Path,
+    timed: bool,
     mut notify: impl FnMut(Size, Option<Frame>) -> bool,
 ) -> io::Result<()> {
     protocol::codec(input)?;
@@ -295,6 +309,11 @@ pub fn stream(
                 config.extend(data);
             }
             Packet::Video { pts, key, data } => {
+                // Captured after `protocol::packet` has returned, i.e. once the
+                // packet payload has been fully read. This times the decode call
+                // that yields a frame; FFmpeg may buffer output, so it is not a
+                // PTS-matched claim about which input packet produced that frame.
+                let read_done = timed.then(Instant::now);
                 if size[0] == 0 {
                     return Err(io::Error::other("缺少视频尺寸"));
                 }
@@ -310,7 +329,11 @@ pub fn stream(
                     config.extend(data);
                     std::mem::take(&mut config)
                 };
-                if let Some(frame) = decoder.as_mut().unwrap().decode(&payload, size, pts)? {
+                if let Some(mut frame) = decoder.as_mut().unwrap().decode(&payload, size, pts)? {
+                    if let Some(started) = read_done {
+                        frame.timing.decode_started = Some(started);
+                        frame.timing.decoded_ready = Some(Instant::now());
+                    }
                     if !notify(size, Some(frame)) {
                         return Ok(());
                     }

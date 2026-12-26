@@ -22,13 +22,13 @@ touchweave-m0.exe --cli <session-name> [--timeout-ms <100..60000>] <command> [ar
 | --- | --- |
 | `devices` | 返回当前会话脱敏设备列表（仅 `transport_id`、`connection`、`status`、`offline`、`selectable`；不含设备名/序列号）。 |
 | `status` | 只读状态：`state`、`generation`、当前设备、码率（Mbps）、视频 epoch、解码/独立绘制/跳过计数、前台显示帧就绪、错误、trace 状态。 |
-| `metrics` | 只读计数快照：解码帧、独立绘制回调帧、跳过帧、播放 epoch、会话代次、`paint_independent_of_decode: true`。 |
+| `metrics` | 只读计数快照：解码帧、独立绘制回调帧、跳过帧、播放 epoch、会话代次、`paint_independent_of_decode: true`；含当前会话近 240 个样本的分段时延 `latency`。 |
 | `select <transport-id>` | 必须精确匹配当前列表中的唯一在线目标；复用现有选机入口并进入只读预览。不修改前台保护，不自动接管，不发送任何键鼠/触摸。 |
 | `stop` | 停止已激活的输入会话（等同停止输入，不注入新事件）。幂等。 |
 | `back` | 停止当前会话并返回设备页。幂等。 |
 | `capture` | 显式将**当前已绘制帧**保存到固定私有目录的 `captures/current.ppm`；不接受路径参数。 |
 | `trace-start` | 启动只读有界时间线：250 ms 间隔、最多 240 个采样点，满额自动停止。 |
-| `trace-stop` | 停止并返回时间线（含采样点、原因、时长）；已自动停止的时间线可重复读取；从未启动则返回 `trace_not_active`。 |
+| `trace-stop` | 停止并返回时间线（含采样点、原因、时长）及 trace 窗口的分段时延 `latency`；已自动停止的时间线可重复读取；从未启动则返回 `trace_not_active`。 |
 | `close` | 写入成功响应后请求关闭被诊断的 GUI。 |
 
 ## 输出、退出码与超时
@@ -62,6 +62,22 @@ stdout 固定为**单行纯 ASCII JSON**（非 ASCII 以 `\uXXXX` 转义，Pytho
 - 错误输出不转发会话原始错误文本，仅返回 `{"code":"session_error","message":"video session stopped"}`。
 - `capture` 只接受显式命令且仅在 `frame_shown` 为真、当前帧序号等于已绘制序号（`PaintStats::last_seq`）且帧存在时成功；首帧尚未绘制前返回 `no_displayed_frame`。启动和普通查询不采集画面。
 - 诊断命令集合不含任何按键、鼠标、触摸、自动接管或前台保护修改；`select` 只复用现有选机并落到只读预览。
+
+## 分段时延（仅 `--diagnostics`，内存有界，无每帧写盘）
+
+`metrics.latency` 汇总当前会话最近最多 240 个样本；`trace-stop.latency` 汇总本次 trace 窗口（含自动停止）的样本，重复读取保持不变。每个字段为 `{"samples","p50_us","p95_us","max_us"}`（最近秩分位，微秒，无样本为 `null`）。选机时新建记录器；视频 epoch 变化及进入/退出冻结会清空并拒绝起点早于新窗口的样本，绝不混合设备、代次或冻结样本。仅 `--diagnostics` 开启时采样。
+
+| 段 | 精确边界 |
+| --- | --- |
+| `decode_call` | 视频包负载读完（`protocol::packet` 返回）→ FFmpeg decode 调用返回解码帧（含平面拷贝）；FFmpeg 可能缓冲输出，不宣称输入包与输出帧 PTS 对应 |
+| `decoded_to_publish` | 解码帧对象就绪 → 发布为会话最新帧 |
+| `publish_to_prepare` | 发布 → 同一帧首次进入 wgpu `prepare` 回调 |
+| `prepare_to_paint` | 同一帧 `prepare` 回调开始 → `paint` 回调开始 |
+| `publish_to_paint` | 同一帧发布 → `paint` 回调开始 |
+| `armed_input_to_control_write` | 已接管时 egui 输入派发开始 → 每个产生触点的控制 socket `write_all` 成功返回；不采集键值或画面 |
+| `oldest_mapped_message_to_dispatch` | Windows 自有窗口消息钩子收到的本批最早一条已映射、非重复按键消息（可用 `GetTickCount` 与 `MSG.time` 回绕安全差值校正）→ 已接管 egui 输入派发起点；每批一个样本，仅 armed 且 `--diagnostics` 时记录，不保存键值，不是逐键延迟 |
+
+`paint` 段止于 wgpu `paint` 回调开始，并非绘制完成或屏幕实际显示；输入段止于本机 socket 写完，且 `oldest_mapped_message_to_dispatch` 只到本机 egui 派发，均不是按键到手机响应。停用、重新接管与冻结会清除上述输入等待状态。离线演示的合成节奏不计入 `decode_call`/`decoded_to_publish`；各段样本数可因跳帧不同。
 
 ## 离线验证
 
