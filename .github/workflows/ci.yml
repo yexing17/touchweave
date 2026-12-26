@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  native:
+    name: native-${{ matrix.id }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: windows-x64
+            os: windows-latest
+            layers: compile,unit,synthetic,loopback,legacy,window,real_device
+          - id: linux-x64
+            os: ubuntu-latest
+            layers: compile,unit,synthetic,loopback,legacy,window,real_device
+          - id: macos-arm64
+            os: macos-14
+            layers: compile,unit,synthetic,loopback,legacy,window,real_device
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Ensure Linux X11 virtual display (optional)
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
+          fi
+
+      - name: Stage synthetic Windows video dependencies (optional)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $zip = "desktop/target/upstream/scrcpy-win64-v4.0.zip"
+          New-Item -ItemType Directory -Force -Path (Split-Path $zip) | Out-Null
+          if (-not (Test-Path $zip)) {
+            Invoke-WebRequest -Uri "https://github.com/Genymobile/scrcpy/releases/download/v4.0/scrcpy-win64-v4.0.zip" -OutFile $zip
+          }
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+          }
+          cargo build -j 4 --locked --release --manifest-path desktop/Cargo.toml
+          python -I desktop/stage.py $zip --bench
+
+      - name: Run layered CI checks
+        shell: bash
+        run: |
+          set -o pipefail
+          if [ "$RUNNER_OS" = "Linux" ] && command -v xvfb-run >/dev/null 2>&1; then
+            xvfb-run -a python -I ci/run_checks.py --layers "${{ matrix.layers }}" --report ci-report.json
+          else
+            python -I ci/run_checks.py --layers "${{ matrix.layers }}" --report ci-report.json
+          fi
+
+      - name: Write job summary
+        if: always()
+        shell: bash
+        run: python -I ci/run_checks.py --summarize ci-report.json
+
+      - name: Upload sanitized CI report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-report-${{ matrix.id }}
+          path: ci-report.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  cross-check:
+    name: compile-cross-targets
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust toolchain with cross targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu, aarch64-apple-darwin
+
+      - name: Compile-only cross target checks
+        shell: bash
+        run: |
+          set -o pipefail
+          python -I ci/run_checks.py --layers compile --cross-only \
+            --cross-target x86_64-unknown-linux-gnu \
+            --cross-target aarch64-apple-darwin \
+            --report ci-report-cross.json
+
+      - name: Write job summary
+        if: always()
+        shell: bash
+        run: python -I ci/run_checks.py --summarize ci-report-cross.json
+
+      - name: Upload sanitized cross-target report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-report-cross-targets
+          path: ci-report-cross.json
+          if-no-files-found: warn
+          retention-days: 7

@@ -1,0 +1,9 @@
+# Shared synthetic combo sequences. Events: +Key/-Key, STOP = normal stop.
+# Expected: Action:target separated by commas; state keys produce no touch.
+# Contact continuity is checked by grouping actual pointer IDs, never fixed numbers.
+state_and_repeat	+W,+W,+Q,+Q,+E,-E,+Up,-Up,+Up,-Up,-Q,-W	Down:drift.point,Down:nitro.point,Up:nitro.point,Down:boost.point,Up:boost.point,Down:boost.point,Up:boost.point,Up:drift.point
+slide_same_finger	+Q,+Left,+Space,+Right,-Right,+Alt,-Left,-Q,-Alt	Down:drift.point,Down:steer.first,Move:steer.second,Move:steer.first,Down:skill.point,Up:steer.first,Up:drift.point,Up:skill.point
+normal_reversal	+Right,+Left,-Right,-Left	Down:steer.second,Up:steer.second,Down:steer.first,Up:steer.first
+alt_interleave	+Left,+Q,+Alt,-Left,-Q,-Alt	Down:steer.first,Down:drift.point,Down:skill.point,Up:steer.first,Up:drift.point,Up:skill.point
+duplicate_and_orphan	+Q,-Q,-Q,+Q,-Q	Down:drift.point,Up:drift.point,Down:drift.point,Up:drift.point
+stop_releases_once	+Left,+Q,STOP,-Left,-Q,+Q,-Q	Down:steer.first,Down:drift.point,Up:steer.first,Up:drift.point

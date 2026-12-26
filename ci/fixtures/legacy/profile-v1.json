@@ -1,0 +1,58 @@
+{
+  "Address": "SYNTHETIC-LEGACY-ADDRESS:5555",
+  "Port": 27799,
+  "Existing": false,
+  "HoldTouch": true,
+  "Width": 2400,
+  "Height": 1080,
+  "Map": [
+    {
+      "Role": "左转",
+      "Key": "Left",
+      "X": 100,
+      "Y": 800
+    },
+    {
+      "Role": "右转",
+      "Key": "Right",
+      "X": 300,
+      "Y": 800
+    },
+    {
+      "Role": "漂移",
+      "Key": "Q",
+      "X": 2000,
+      "Y": 800
+    },
+    {
+      "Role": "氮气",
+      "Key": "E",
+      "X": 1500,
+      "Y": 500
+    },
+    {
+      "Role": "小喷",
+      "Key": "Up",
+      "X": 1800,
+      "Y": 600
+    },
+    {
+      "Role": "刹车",
+      "Key": "Down",
+      "X": 600,
+      "Y": 800
+    },
+    {
+      "Role": "持续按住",
+      "Key": "W",
+      "X": 1000,
+      "Y": 900
+    },
+    {
+      "Role": "横滑修饰",
+      "Key": "Space",
+      "X": 0,
+      "Y": 0
+    }
+  ]
+}

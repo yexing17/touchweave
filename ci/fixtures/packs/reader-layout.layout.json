@@ -1,0 +1,26 @@
+{
+  "format": "touchweave",
+  "schema": 1,
+  "kind": "layout",
+  "id": "reader-bottom-synth",
+  "revision": 1,
+  "name": "底部翻页（合成）",
+  "requires": {
+    "previous": "contact@1",
+    "next": "contact@1"
+  },
+  "frame": {
+    "orientation": "landscape",
+    "aspect": 1.777778
+  },
+  "targets": {
+    "previous.point": [
+      0.3,
+      0.9
+    ],
+    "next.point": [
+      0.7,
+      0.9
+    ]
+  }
+}
