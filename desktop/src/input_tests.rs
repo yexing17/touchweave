@@ -1140,7 +1140,7 @@ fn keyboard_mouse_fixture_is_offline_private_and_on_demand() {
         "inset: 0",
         "pointer-events: none",
         "开始记录",
-        "停止并清零",
+        "停止并撤销观察",
         "本地清零",
         "不是收到抬起",
         "pointerdown",

@@ -36,19 +36,26 @@ try {
     return result.result.value;
   };
   const state = () =>
-    evalJs(`({
-      status: document.getElementById('status').textContent,
-      epoch: document.getElementById('epoch').textContent,
-      count: document.getElementById('count').textContent,
-      activeKeys: document.getElementById('activeKeys').textContent,
-      activeMouse: document.getElementById('activeMouse').textContent,
-      cancels: document.getElementById('cancels').textContent,
-      zero: document.getElementById('zeroState').textContent,
-      note: document.getElementById('note').textContent,
-      dump: document.getElementById('exportText').textContent,
-      dialogHidden: document.getElementById('exportDialog').hidden,
-      focused: document.hasFocus()
-    })`);
+    evalJs(`(() => {
+      const dialog = document.getElementById('exportDialog');
+      const wasHidden = dialog.hidden;
+      document.getElementById('export').click();
+      const dump = document.getElementById('exportText').textContent;
+      if (wasHidden) document.getElementById('closeExport').click();
+      return {
+        status: document.getElementById('status').textContent,
+        epoch: document.getElementById('epoch').textContent,
+        count: document.getElementById('count').textContent,
+        activeKeys: document.getElementById('activeKeys').textContent,
+        activeMouse: document.getElementById('activeMouse').textContent,
+        cancels: document.getElementById('cancels').textContent,
+        zero: document.getElementById('zeroState').textContent,
+        note: document.getElementById('note').textContent,
+        dump,
+        dialogHidden: document.getElementById('exportDialog').hidden,
+        focused: document.hasFocus()
+      };
+    })()`);
   const linesOf = (s) => s.dump.split("\n").filter(Boolean);
   const centerOf = async (selector) =>
     evalJs(`(() => {

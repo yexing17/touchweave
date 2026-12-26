@@ -39,6 +39,7 @@ class StubElement {
     this.disabled = false;
     this.children = [];
     this.listeners = new Map();
+    this.released = [];
   }
   get textContent() {
     return this._textContent;
@@ -65,6 +66,9 @@ class StubElement {
   }
   setPointerCapture() {
     this.captured = true;
+  }
+  releasePointerCapture(id) {
+    this.released.push(id);
   }
   focus() {
     focused = true;
@@ -154,7 +158,6 @@ vm.runInContext(match[1], sandbox, { filename: "t57-input-test.html" });
 
 const el = (id) => elements.get(id);
 const text = (id) => el(id).textContent;
-const lines = () => el("exportText").textContent.split("\n").filter(Boolean);
 const advance = (ms) => {
   now += ms;
 };
@@ -178,6 +181,7 @@ function fire(target, type, init = {}) {
     deltaX: init.deltaX ?? 0,
     deltaY: init.deltaY ?? 0,
     deltaMode: init.deltaMode ?? 0,
+    target: init.target ?? null,
     preventDefault() {
       this.defaultPrevented = true;
     },
@@ -186,6 +190,13 @@ function fire(target, type, init = {}) {
   for (const fn of listeners.get(type) ?? []) fn(event);
   return event;
 }
+const lines = () => {
+  const wasHidden = el("exportDialog").hidden;
+  fire(el("export"), "click");
+  const out = el("exportText").textContent.split("\n").filter(Boolean);
+  if (wasHidden) fire(el("closeExport"), "click");
+  return out;
+};
 
 // Starts off: no observation until the user explicitly starts a round.
 assert.equal(text("status"), "未开始");
@@ -234,6 +245,7 @@ assert.equal(text("activeKeys"), "1");
 // Non-whitelisted physical keys and IME composition are ignored without touching active state.
 let ignored = fire(windowStub, "keydown", { code: "KeyZ", keyCode: 90 });
 assert.equal(ignored.defaultPrevented, undefined);
+fire(windowStub, "keydown", { code: "toString", keyCode: 0 });
 fire(windowStub, "keydown", { code: "KeyS", keyCode: 83, isComposing: true });
 focused = false;
 fire(windowStub, "keyup", { code: "KeyA", keyCode: 65 });
@@ -271,7 +283,8 @@ fire(el("start"), "click");
 assert.equal(text("epoch"), "3");
 assert.equal(text("activeMouse"), "0");
 fire(el("pad"), "pointerdown", { pointerType: "touch", pointerId: 7, button: 0, buttons: 1, clientX: 11, clientY: 12 });
-assert.equal(lines().length, 0, "touch pointers are left to the touch fixture");
+fire(el("pad"), "pointerdown", { pointerType: "pen", pointerId: 8, button: 0, buttons: 1, clientX: 12, clientY: 13 });
+assert.equal(lines().length, 0, "touch and pen pointers are not this keyboard/mouse fixture");
 fire(el("pad"), "pointerdown", { pointerId: 1, button: 0, buttons: 1, clientX: 120, clientY: 140 });
 assert.equal(text("activeMouse"), "1");
 assert.equal(text("zeroState"), "未归零");
@@ -320,6 +333,8 @@ assert.match(text("note"), /不是收到抬起/);
 out = lines();
 assert.ok(out[out.length - 1].includes("type=local_stop clearedKeys=1 clearedButtons=1 activeKeys=0 activeMouse=0 cancels=0"));
 assert.ok(!out[out.length - 1].includes("keyup") && !out[out.length - 1].includes("pointerup"));
+assert.ok(el("pad").released.includes(2), "stop releases pointer capture");
+assert.match(text("note"), /不涉及系统权限撤销/);
 fire(windowStub, "pointerup", { pointerId: 2, button: 0, buttons: 0, clientX: 50, clientY: 60 });
 fire(windowStub, "keyup", { code: "KeyD", keyCode: 68 });
 assert.equal(lines().length, out.length, "events after active stop are ignored");
@@ -359,5 +374,30 @@ fire(el("fullscreen"), "click");
 assert.equal(text("fullscreen"), "退出全屏");
 fire(el("fullscreen"), "click");
 assert.equal(text("fullscreen"), "全屏");
+fire(el("stop"), "click");
+
+// Mouse hover is only observed in the capture area; toolbar hover is ignored.
+fire(el("start"), "click");
+fire(windowStub, "pointermove", { pointerId: 9, pointerType: "mouse", buttons: 0, clientX: 10, clientY: 10, target: el("export") });
+assert.equal(lines().length, 0, "toolbar hover is not recorded");
+fire(windowStub, "pointermove", { pointerId: 9, pointerType: "mouse", buttons: 0, clientX: 150, clientY: 160, target: el("pad") });
+out = lines();
+assert.equal(out.length, 1);
+assert.ok(out[0].includes("type=pointermove pointerId=9 pointerType=mouse button=0 buttons=0 x=150 y=160 activeKeys=0 activeMouse=0"));
+assert.equal(text("pos"), "150,160");
+fire(el("stop"), "click");
+
+// In-memory event log is bounded so continuous mouse movement cannot grow without limit.
+fire(el("start"), "click");
+for (let i = 0; i < 160; i++) {
+  fire(windowStub, "keydown", { code: "KeyR", keyCode: 82 });
+  fire(windowStub, "keyup", { code: "KeyR", keyCode: 82 });
+}
+out = lines();
+assert.equal(out[0], "truncated_earlier_events=20");
+assert.equal(out.length, 301);
+assert.match(out[1], /round=\d+ seq=21 /);
+assert.match(out[out.length - 1], /seq=320 /);
+fire(el("stop"), "click");
 
 console.log("t57 fixture behavior tests passed");

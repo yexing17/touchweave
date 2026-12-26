@@ -196,7 +196,7 @@
   <span class="chip">状态 <b id="status">未开始</b></span>
   <span class="chip"><span id="zeroState" class="ok">已归零</span></span>
   <button id="start" type="button">开始记录</button>
-  <button id="stop" type="button" disabled>停止并清零</button>
+  <button id="stop" type="button" disabled>停止并撤销观察</button>
   <button id="export" type="button">文本</button>
   <button id="fullscreen" type="button">全屏</button>
 </header>
@@ -210,7 +210,7 @@
     <b>文本记录（长按全选复制；仅本机内存）</b>
     <button id="closeExport" type="button">关闭</button>
   </div>
-  <p class="hint">只含白名单物理键码、鼠标事件与本页状态；不含输入文本、设备标识或个人信息。不联网、不落盘。</p>
+  <p class="hint">只含白名单物理键码、鼠标事件与本页状态；不含输入文本、设备标识或个人信息。仅保留最近 300 条事件；不联网、不落盘。</p>
   <pre id="exportText" aria-label="文本记录"></pre>
 </div>
 <script>
@@ -238,20 +238,26 @@
   var fullscreenEl = document.getElementById("fullscreen");
   var activeKeys = new Set();
   var activeMouse = new Map();
-  var WHITELIST = {
-    KeyW: 1, KeyA: 1, KeyS: 1, KeyD: 1, KeyQ: 1, KeyE: 1, KeyR: 1,
-    AltLeft: 1, AltRight: 1, ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1,
-    ArrowRight: 1, Space: 1
-  };
+  var WHITELIST = new Set([
+    "KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "KeyR",
+    "AltLeft", "AltRight", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"
+  ]);
+  var MAX_LINES = 300;
   var recording = false;
   var epoch = 0;
   var seq = 0;
   var cancels = 0;
+  var dropped = 0;
   var started = performance.now();
   var dumpLines = [];
 
   function elapsed() {
     return (performance.now() - started).toFixed(1);
+  }
+  function syncExport() {
+    var text = dumpLines.join("\n");
+    if (dropped > 0) text = "truncated_earlier_events=" + dropped + "\n" + text;
+    exportTextEl.textContent = text;
   }
   function record(type, details, cls) {
     seq += 1;
@@ -261,7 +267,10 @@
       " activeMouse=" + mouseButtonCount() +
       " cancels=" + cancels;
     dumpLines.push(line);
-    exportTextEl.textContent = dumpLines.join("\n");
+    if (dumpLines.length > MAX_LINES) {
+      dumpLines.shift();
+      dropped += 1;
+    }
     var row = document.createElement("div");
     row.className = "row" + (cls ? " " + cls : "");
     var a = document.createElement("span");
@@ -289,6 +298,11 @@
   function stopLocal(type, label) {
     var beforeKeys = activeKeys.size;
     var beforeButtons = mouseButtonCount();
+    activeMouse.forEach(function (_, pointerId) {
+      try {
+        if (pad.releasePointerCapture) pad.releasePointerCapture(pointerId);
+      } catch (_) {}
+    });
     activeKeys.clear();
     activeMouse.clear();
     if (!recording) {
@@ -301,7 +315,7 @@
     posEl.textContent = "—";
     record(type, "clearedKeys=" + beforeKeys + " clearedButtons=" + beforeButtons);
     noteEl.textContent = label + "：本地清零 按键 " + beforeKeys + "→0，鼠标 " +
-      beforeButtons + "→0；这不是收到抬起，也不代表设备断开；需手动重新开始。";
+      beforeButtons + "→0；这不是收到抬起，也不代表设备断开；仅撤销本页观察，不涉及系统权限撤销；需手动重新开始。";
     renderStatus();
     return true;
   }
@@ -348,6 +362,7 @@
     epoch += 1;
     seq = 0;
     cancels = 0;
+    dropped = 0;
     started = performance.now();
     logEl.textContent = "";
     dumpLines = [];
@@ -373,7 +388,7 @@
   window.addEventListener("keydown", function (e) {
     if (!recording || e.isComposing || !document.hasFocus()) return;
     var code = e.code;
-    if (!WHITELIST[code]) return;
+    if (!WHITELIST.has(code)) return;
     e.preventDefault();
     activeKeys.add(code);
     record("keydown", "code=" + code + " keyCode=" + e.keyCode +
@@ -382,7 +397,7 @@
   window.addEventListener("keyup", function (e) {
     if (!recording || e.isComposing || !document.hasFocus()) return;
     var code = e.code;
-    if (!WHITELIST[code]) return;
+    if (!WHITELIST.has(code)) return;
     e.preventDefault();
     var orphan = !activeKeys.has(code);
     activeKeys.delete(code);
@@ -391,7 +406,13 @@
       (orphan ? " orphan=1" : ""), "up");
   }, true);
   function pointerTypeAllowed(e) {
-    return e.pointerType === "mouse" || e.pointerType === "pen";
+    return e.pointerType === "mouse";
+  }
+  function inCaptureArea(e) {
+    var t = e.target;
+    if (!t) return false;
+    if (t.id === "pad") return true;
+    return !!(t.closest && t.closest("#pad"));
   }
   function pointerDetails(e) {
     return "pointerId=" + e.pointerId +
@@ -426,6 +447,7 @@
   }, { passive: false });
   window.addEventListener("pointermove", function (e) {
     if (!recording || !document.hasFocus() || !pointerTypeAllowed(e)) return;
+    if (!activeMouse.has(e.pointerId) && !inCaptureArea(e)) return;
     if (activeMouse.has(e.pointerId)) syncPointerButtons(e);
     posEl.textContent = Math.round(e.clientX) + "," + Math.round(e.clientY);
     record("pointermove", pointerDetails(e));
@@ -466,7 +488,7 @@
   exportEl.addEventListener("click", function (e) {
     e.preventDefault();
     dialogEl.hidden = false;
-    exportTextEl.textContent = dumpLines.join("\n");
+    syncExport();
   });
   closeExportEl.addEventListener("click", function (e) {
     e.preventDefault();
