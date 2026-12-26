@@ -7,6 +7,8 @@
 
 #[path = "../src/diag/mod.rs"]
 mod diag;
+#[path = "../src/latency.rs"]
+mod latency;
 
 use diag::{parse_cli_args, CliAction};
 
@@ -226,6 +228,7 @@ struct FakeHost {
     closed: usize,
     repaint: std::cell::RefCell<Vec<Duration>>,
     frame: Option<FakeFrame>,
+    latency: latency::LatencyRecorder,
 }
 
 struct FakeFrame {
@@ -299,6 +302,15 @@ impl Host for FakeHost {
     }
     fn request_repaint_after(&self, delay: Duration) {
         self.repaint.borrow_mut().push(delay);
+    }
+    fn recent_latency(&mut self) -> latency::LatencyReport {
+        self.latency.report()
+    }
+    fn start_trace_latency(&mut self) {
+        self.latency.start_trace();
+    }
+    fn stop_trace_latency(&mut self) -> latency::LatencyReport {
+        self.latency.stop_trace()
     }
 }
 
@@ -984,6 +996,316 @@ fn private_session_directory_uses_owner_only_mode() {
     let meta = std::fs::symlink_metadata(base.path().join("s-perm")).unwrap();
     assert_eq!(meta.permissions().mode() & 0o777, 0o700);
     drop(runtime);
+}
+
+#[test]
+fn metrics_reports_bounded_pipeline_latency_summary() {
+    let base = TempBase::new("latency-metrics");
+    let wake = WakeHandle::new();
+    let mut host = FakeHost::default();
+    let mut runtime = Runtime::start_in("lat", base.path(), wake).expect("runtime");
+    let resp = call_ipc(&mut runtime, &mut host, base.path(), "lat", "metrics", &[]);
+    assert!(resp.ok, "{}", resp.to_json().to_json_string());
+    let latency = resp
+        .data
+        .get("latency")
+        .expect("metrics must expose bounded latency summary");
+    assert_eq!(
+        latency
+            .get("window_samples")
+            .and_then(diag::json::Json::as_u64),
+        Some(240)
+    );
+    for name in [
+        "decode_call",
+        "decoded_to_publish",
+        "publish_to_prepare",
+        "prepare_to_paint",
+        "publish_to_paint",
+        "armed_input_to_control_write",
+        "oldest_mapped_message_to_dispatch",
+    ] {
+        let segment = latency
+            .get(name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(
+            segment.get("samples").and_then(diag::json::Json::as_u64),
+            Some(0),
+            "{name}"
+        );
+        assert!(matches!(
+            segment.get("p50_us"),
+            Some(diag::json::Json::Null)
+        ));
+    }
+}
+
+#[test]
+fn metrics_latency_reports_percentiles_from_injected_pipeline_samples() {
+    let base = TempBase::new("latency-values");
+    let wake = WakeHandle::new();
+    let mut host = FakeHost::default();
+    for us in [100u64, 200, 300, 400] {
+        host.latency
+            .record(latency::Segment::DecodeCall, Duration::from_micros(us));
+    }
+    let frame_base = Instant::now();
+    host.latency
+        .record_prepare(7, frame_base, frame_base + Duration::from_micros(40));
+    host.latency
+        .record_paint(7, frame_base + Duration::from_micros(55));
+    host.latency
+        .record(latency::Segment::DecodedToPublish, Duration::from_micros(9));
+    host.latency.record(
+        latency::Segment::ArmedInputToControlWrite,
+        Duration::from_micros(12),
+    );
+    host.latency.record(
+        latency::Segment::OldestMappedMessageToDispatch,
+        Duration::from_micros(17),
+    );
+    let mut runtime = Runtime::start_in("latv", base.path(), wake).expect("runtime");
+    let resp = call_ipc(&mut runtime, &mut host, base.path(), "latv", "metrics", &[]);
+    assert!(resp.ok, "{}", resp.to_json().to_json_string());
+    let latency = resp.data.get("latency").unwrap();
+    assert_eq!(latency.get("window_samples").unwrap().as_u64(), Some(240));
+    let decode = latency.get("decode_call").unwrap();
+    assert_eq!(decode.get("samples").unwrap().as_u64(), Some(4));
+    assert_eq!(decode.get("p50_us").unwrap().as_u64(), Some(200));
+    assert_eq!(decode.get("p95_us").unwrap().as_u64(), Some(400));
+    assert_eq!(decode.get("max_us").unwrap().as_u64(), Some(400));
+    for (name, expected) in [
+        ("decoded_to_publish", 9u64),
+        ("publish_to_prepare", 40),
+        ("prepare_to_paint", 15),
+        ("publish_to_paint", 55),
+        ("armed_input_to_control_write", 12),
+        ("oldest_mapped_message_to_dispatch", 17),
+    ] {
+        let segment = latency.get(name).unwrap();
+        assert_eq!(segment.get("samples").unwrap().as_u64(), Some(1), "{name}");
+        assert_eq!(
+            segment.get("p50_us").unwrap().as_u64(),
+            Some(expected),
+            "{name}"
+        );
+        assert_eq!(
+            segment.get("p95_us").unwrap().as_u64(),
+            Some(expected),
+            "{name}"
+        );
+        assert_eq!(
+            segment.get("max_us").unwrap().as_u64(),
+            Some(expected),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn trace_stop_reports_trace_window_latency_and_keeps_recent_separate() {
+    let base = TempBase::new("latency-trace");
+    let wake = WakeHandle::new();
+    let mut host = FakeHost::default();
+    host.latency
+        .record(latency::Segment::DecodeCall, Duration::from_micros(1000));
+    let mut runtime = Runtime::start_in("ltrace", base.path(), wake).expect("runtime");
+    let started = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "ltrace",
+        "trace-start",
+        &[],
+    );
+    assert!(started.ok);
+    host.latency
+        .record(latency::Segment::DecodeCall, Duration::from_micros(2000));
+    let frame_base = Instant::now();
+    host.latency
+        .record_prepare(1, frame_base, frame_base + Duration::from_micros(10));
+    host.latency
+        .record_paint(1, frame_base + Duration::from_micros(25));
+    host.latency.record(
+        latency::Segment::ArmedInputToControlWrite,
+        Duration::from_micros(7),
+    );
+
+    let stopped = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "ltrace",
+        "trace-stop",
+        &[],
+    );
+    assert!(stopped.ok, "{}", stopped.to_json().to_json_string());
+    let latency = stopped.data.get("latency").unwrap();
+    let decode = latency.get("decode_call").unwrap();
+    assert_eq!(decode.get("samples").unwrap().as_u64(), Some(1));
+    assert_eq!(decode.get("p50_us").unwrap().as_u64(), Some(2000));
+    assert_eq!(decode.get("max_us").unwrap().as_u64(), Some(2000));
+    assert_eq!(
+        latency
+            .get("publish_to_paint")
+            .unwrap()
+            .get("max_us")
+            .unwrap()
+            .as_u64(),
+        Some(25)
+    );
+    assert_eq!(
+        latency
+            .get("armed_input_to_control_write")
+            .unwrap()
+            .get("max_us")
+            .unwrap()
+            .as_u64(),
+        Some(7)
+    );
+
+    // Repeated reads keep the trace-window summary stable and ignore new samples.
+    host.latency
+        .record(latency::Segment::DecodeCall, Duration::from_micros(5000));
+    let repeated = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "ltrace",
+        "trace-stop",
+        &[],
+    );
+    assert!(repeated.ok);
+    let decode = repeated
+        .data
+        .get("latency")
+        .unwrap()
+        .get("decode_call")
+        .unwrap();
+    assert_eq!(decode.get("samples").unwrap().as_u64(), Some(1));
+    assert_eq!(decode.get("max_us").unwrap().as_u64(), Some(2000));
+
+    // `metrics` describes the recent current-session window, not only the trace.
+    let metrics = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "ltrace",
+        "metrics",
+        &[],
+    );
+    let recent = metrics
+        .data
+        .get("latency")
+        .unwrap()
+        .get("decode_call")
+        .unwrap();
+    assert_eq!(recent.get("samples").unwrap().as_u64(), Some(3));
+    assert_eq!(recent.get("p50_us").unwrap().as_u64(), Some(2000));
+    assert_eq!(recent.get("max_us").unwrap().as_u64(), Some(5000));
+}
+
+#[test]
+fn max_capacity_trace_with_latency_stays_bounded_and_parseable() {
+    let base = TempBase::new("trace-max-latency");
+    let wake = WakeHandle::new();
+    let mut host = FakeHost {
+        snapshot: Snapshot {
+            offline: true,
+            state: State::Preview,
+            generation: 3,
+            session_active: true,
+            ..Default::default()
+        },
+        devices: vec![DeviceEntry::demo()],
+        ..Default::default()
+    };
+    let mut runtime =
+        Runtime::start_in_with_trace("tmax", base.path(), wake, Duration::from_millis(1), 240)
+            .expect("runtime");
+    let started = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "tmax",
+        "trace-start",
+        &[],
+    );
+    assert!(started.ok, "{}", started.to_json().to_json_string());
+    assert_eq!(started.data.get("max_samples").unwrap().as_u64(), Some(240));
+    for us in 0..300u64 {
+        host.latency
+            .record(latency::Segment::DecodeCall, Duration::from_micros(us));
+        host.latency.record(
+            latency::Segment::ArmedInputToControlWrite,
+            Duration::from_micros(us + 1),
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let status = call_ipc(&mut runtime, &mut host, base.path(), "tmax", "status", &[]);
+        let trace = status.data.get("trace").unwrap();
+        if trace.get_bool("active") == Some(false) {
+            assert_eq!(trace.get_str("stopped_reason"), Some("limit_reached"));
+            assert_eq!(trace.get("sample_count").unwrap().as_u64(), Some(240));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "trace did not reach sample limit"
+        );
+        let spin = Instant::now();
+        while spin.elapsed() < Duration::from_millis(2) {
+            runtime.poll(&mut host);
+            std::thread::yield_now();
+        }
+    }
+    let stopped = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "tmax",
+        "trace-stop",
+        &[],
+    );
+    assert!(stopped.ok);
+    let samples = stopped.data.get("samples").unwrap().as_arr().unwrap();
+    assert_eq!(samples.len(), 240);
+    let latency = stopped.data.get("latency").unwrap();
+    assert_eq!(latency.get("window_samples").unwrap().as_u64(), Some(240));
+    assert_eq!(
+        latency
+            .get("decode_call")
+            .unwrap()
+            .get("samples")
+            .unwrap()
+            .as_u64(),
+        Some(240),
+        "latency ring is bounded to the same window"
+    );
+    let line = stopped.to_line();
+    assert!(line.is_ascii(), "IPC output must stay ASCII JSON");
+    assert!(
+        line.len() < 256 * 1024,
+        "max trace response {} bytes exceeds IPC limit",
+        line.len()
+    );
+    let parsed = diag::Response::parse(&line).expect("full trace response parses");
+    assert!(parsed.ok);
+    assert_eq!(
+        parsed.data.get("samples").unwrap().as_arr().unwrap().len(),
+        240
+    );
+    assert_eq!(
+        parsed
+            .data
+            .get("latency")
+            .unwrap()
+            .get("window_samples")
+            .unwrap()
+            .as_u64(),
+        Some(240)
+    );
 }
 
 #[test]

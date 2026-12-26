@@ -6,6 +6,7 @@ use std::{
     io::{self, Read},
     path::Path,
     ptr,
+    time::Instant,
 };
 
 type Ptr = *mut c_void;
@@ -31,11 +32,21 @@ struct PacketPrefix {
 #[derive(Default)]
 struct PlanePool(std::sync::Mutex<[Vec<Vec<u8>>; 3]>);
 const POOL_LIMIT: usize = 3;
+
+/// Diagnostics-only timestamps carried with this decoded frame.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FrameTiming {
+    pub(crate) decode_started: Option<Instant>,
+    pub(crate) decoded_ready: Option<Instant>,
+    pub(crate) published_at: Option<Instant>,
+}
+
 pub struct Frame {
     pub size: Size,
     pub pts: u64,
     pub planes: [Vec<u8>; 3],
     pool: Option<std::sync::Arc<PlanePool>>,
+    pub(crate) timing: FrameTiming,
 }
 impl Frame {
     #[cfg(test)]
@@ -45,6 +56,7 @@ impl Frame {
             pts,
             planes,
             pool: None,
+            timing: FrameTiming::default(),
         }
     }
 }
@@ -243,6 +255,7 @@ impl Decoder {
                     pts,
                     planes,
                     pool: Some(self.pool.clone()),
+                    timing: FrameTiming::default(),
                 });
             }
         }
@@ -279,7 +292,13 @@ pub fn stream(
     let mut config = Vec::new();
     let mut size = [0, 0];
     loop {
-        match protocol::packet(input)? {
+        let packet = protocol::packet(input)?;
+        // Captured after `protocol::packet` has returned, i.e. once the packet
+        // payload has been fully read. This times the decode call that yields a
+        // frame; FFmpeg may buffer output, so it is not a PTS-matched claim
+        // about which input packet produced that frame.
+        let read_done = Instant::now();
+        match packet {
             Packet::Session(s) => {
                 size = s;
                 config.clear();
@@ -310,7 +329,9 @@ pub fn stream(
                     config.extend(data);
                     std::mem::take(&mut config)
                 };
-                if let Some(frame) = decoder.as_mut().unwrap().decode(&payload, size, pts)? {
+                if let Some(mut frame) = decoder.as_mut().unwrap().decode(&payload, size, pts)? {
+                    frame.timing.decode_started = Some(read_done);
+                    frame.timing.decoded_ready = Some(Instant::now());
                     if !notify(size, Some(frame)) {
                         return Ok(());
                     }

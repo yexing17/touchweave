@@ -1,6 +1,11 @@
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+#[cfg(any(windows, test))]
+use std::time::Duration;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Instant,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +19,7 @@ struct AltBuffer {
     pending: Vec<AltEdge>,
     keys_seen: usize,
     consumed_keys: usize,
+    oldest_mapped: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -21,6 +27,8 @@ pub(crate) struct AltCapture {
     buffer: Arc<Mutex<AltBuffer>>,
     armed: Arc<AtomicBool>,
     hooked: bool,
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    mapped_timing: bool,
 }
 impl AltCapture {
     pub(crate) fn new() -> Self {
@@ -28,7 +36,30 @@ impl AltCapture {
             buffer: Arc::new(Mutex::new(AltBuffer::default())),
             armed: Arc::new(AtomicBool::new(false)),
             hooked: cfg!(windows),
+            mapped_timing: false,
         }
+    }
+    pub(crate) fn set_mapped_timing(&mut self, enabled: bool) {
+        self.mapped_timing = enabled;
+    }
+    #[cfg(any(windows, test))]
+    fn wants_mapped_timing(&self) -> bool {
+        self.mapped_timing && self.armed.load(Ordering::Acquire)
+    }
+    /// Record only the first mapped non-repeat key message time in this batch;
+    /// no key value or virtual-key code is retained.
+    #[cfg(any(windows, test))]
+    pub(crate) fn record_mapped_message_at(&self, at: Instant) {
+        if !self.mapped_timing || !self.armed.load(Ordering::Acquire) {
+            return;
+        }
+        let mut buf = self.buffer.lock().unwrap();
+        if buf.oldest_mapped.is_none() {
+            buf.oldest_mapped = Some(at);
+        }
+    }
+    pub(crate) fn take_oldest_mapped(&self) -> Option<Instant> {
+        self.buffer.lock().unwrap().oldest_mapped.take()
     }
     #[cfg(any(windows, test))]
     pub(crate) fn record_alt(&self, down: bool) {
@@ -49,6 +80,7 @@ impl AltCapture {
         buf.pending.clear();
         buf.keys_seen = 0;
         buf.consumed_keys = 0;
+        buf.oldest_mapped = None;
         self.armed.store(true, Ordering::Release);
     }
     pub(crate) fn stop(&self) {
@@ -57,6 +89,7 @@ impl AltCapture {
         buf.pending.clear();
         buf.keys_seen = 0;
         buf.consumed_keys = 0;
+        buf.oldest_mapped = None;
     }
     pub(crate) fn drain(&self) -> Vec<AltEdge> {
         let mut buf = self.buffer.lock().unwrap();
@@ -90,6 +123,28 @@ pub(crate) const WM_SYSKEYUP: u32 = 0x0105;
 pub(crate) enum CaptureSignal {
     Alt(bool),
     BoundKey,
+}
+
+#[cfg(any(windows, test))]
+fn key_is_repeat(message: u32, lparam: isize) -> bool {
+    matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) && (lparam & 0x4000_0000) != 0
+}
+
+#[cfg(any(windows, test))]
+const MAX_MESSAGE_AGE_MS: u32 = 60_000;
+
+/// Convert a Win32 `MSG.time` tick (u32, wraps ~49.7 days) into this process's
+/// monotonic `Instant` clock. Out-of-range/future-looking ticks fall back to
+/// hook receipt time instead of inventing a huge age.
+#[cfg(any(windows, test))]
+fn message_instant(now: Instant, now_tick: u32, message_time: u32) -> Instant {
+    let age_ms = now_tick.wrapping_sub(message_time);
+    if age_ms <= MAX_MESSAGE_AGE_MS {
+        now.checked_sub(Duration::from_millis(age_ms as u64))
+            .unwrap_or(now)
+    } else {
+        now
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -144,6 +199,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetCurrentProcessId() -> u32;
     fn GetCurrentThreadId() -> u32;
+    fn GetTickCount() -> u32;
 }
 
 #[cfg(windows)]
@@ -163,13 +219,32 @@ fn own_window(hwnd: *mut std::ffi::c_void) -> bool {
 }
 
 #[cfg(windows)]
-fn key_signal_from_msg(ptr: *const std::ffi::c_void) -> Option<CaptureSignal> {
+fn mapped_message_instant(msg: &WinMsg) -> Instant {
+    let now = Instant::now();
+    // Safety: GetTickCount has no preconditions and shares the MSG.time epoch.
+    let now_tick = unsafe { GetTickCount() };
+    message_instant(now, now_tick, msg.time)
+}
+
+#[cfg(windows)]
+fn hook_window_message(ptr: *const std::ffi::c_void, alt: &AltCapture) {
     // Safety: winit passes a valid Win32 MSG pointer for the duration of the hook call.
     let msg = unsafe { &*(ptr as *const WinMsg) };
     if !own_window(msg.hwnd) {
-        return None;
+        return;
     }
-    key_signal_from_parts(msg.message, msg.w_param, msg.l_param)
+    let Some(signal) = key_signal_from_parts(msg.message, msg.w_param, msg.l_param) else {
+        return;
+    };
+    let mapped_at = (!key_is_repeat(msg.message, msg.l_param) && alt.wants_mapped_timing())
+        .then(|| mapped_message_instant(msg));
+    match signal {
+        CaptureSignal::Alt(down) => alt.record_alt(down),
+        CaptureSignal::BoundKey => alt.record_key(),
+    }
+    if let Some(at) = mapped_at {
+        alt.record_mapped_message_at(at);
+    }
 }
 
 pub(crate) fn install_alt_hook(opts: &mut eframe::NativeOptions, alt: AltCapture) {
@@ -178,11 +253,7 @@ pub(crate) fn install_alt_hook(opts: &mut eframe::NativeOptions, alt: AltCapture
         opts.event_loop_builder = Some(Box::new(move |builder| {
             use winit::platform::windows::EventLoopBuilderExtWindows;
             builder.with_msg_hook(move |msg| {
-                match key_signal_from_msg(msg) {
-                    Some(CaptureSignal::Alt(down)) => alt.record_alt(down),
-                    Some(CaptureSignal::BoundKey) => alt.record_key(),
-                    None => {}
-                }
+                hook_window_message(msg, &alt);
                 false
             });
         }));
@@ -276,5 +347,54 @@ mod tests {
         }
         assert_eq!(key_signal_from_parts(WM_SYSKEYDOWN, 0x30, 0), None);
         assert_eq!(key_signal_from_parts(0x0200, 0x12, 0), None);
+    }
+
+    #[test]
+    fn mapped_message_timing_keeps_oldest_and_clears_on_handoff_or_disarm() {
+        let mut alt = AltCapture::new();
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_micros(10);
+        alt.record_mapped_message_at(t1);
+        assert_eq!(alt.take_oldest_mapped(), None, "disabled timing ignored");
+        alt.set_mapped_timing(true);
+        alt.record_mapped_message_at(t1);
+        assert_eq!(alt.take_oldest_mapped(), None, "unarmed capture ignored");
+        alt.begin();
+        alt.record_mapped_message_at(t0);
+        alt.record_mapped_message_at(t1);
+        assert_eq!(alt.take_oldest_mapped(), Some(t0), "oldest in batch");
+        assert_eq!(alt.take_oldest_mapped(), None, "handoff clears batch");
+        alt.record_mapped_message_at(t1);
+        alt.finish();
+        assert_eq!(alt.take_oldest_mapped(), Some(t1));
+        alt.record_mapped_message_at(t0);
+        alt.stop();
+        assert_eq!(alt.take_oldest_mapped(), None, "disarm clears timing");
+        alt.begin();
+        alt.record_mapped_message_at(t0);
+        alt.begin();
+        assert_eq!(alt.take_oldest_mapped(), None, "re-arm resets timing");
+    }
+
+    #[test]
+    fn message_instant_handles_tick_wrap_and_safe_age() {
+        let now = Instant::now();
+        let ten_ms = message_instant(now, 1000, 990);
+        assert_eq!(now.duration_since(ten_ms), Duration::from_millis(10));
+        let wrapped = message_instant(now, 5, u32::MAX - 4);
+        assert_eq!(now.duration_since(wrapped), Duration::from_millis(10));
+        assert_eq!(message_instant(now, 100, 100), now);
+        let future = message_instant(now, 100, 5000);
+        assert_eq!(now.duration_since(future), Duration::ZERO);
+        let too_old = message_instant(now, 100_000, 0);
+        assert_eq!(now.duration_since(too_old), Duration::ZERO);
+    }
+
+    #[test]
+    fn repeat_key_messages_are_not_timestamped() {
+        assert!(key_is_repeat(WM_KEYDOWN, 0x4000_0000));
+        assert!(key_is_repeat(WM_SYSKEYDOWN, 0x4000_0000));
+        assert!(!key_is_repeat(WM_KEYUP, 0x4000_0000));
+        assert!(!key_is_repeat(WM_KEYDOWN, 0));
     }
 }

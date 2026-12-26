@@ -3,6 +3,7 @@ mod adb;
 mod alt;
 mod diag;
 mod input;
+mod latency;
 mod paint;
 mod protocol;
 mod session;
@@ -159,7 +160,9 @@ fn main() -> eframe::Result {
         },
         _ => None,
     };
-    let alt = AltCapture::new();
+    let diag_enabled = diag_runtime.is_some();
+    let mut alt = AltCapture::new();
+    alt.set_mapped_timing(diag_enabled);
     let mut opts = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
@@ -220,6 +223,9 @@ fn main() -> eframe::Result {
                 diag_generation: 0,
                 diag_current: None,
                 diag_bitrate_mbps: None,
+                diag_enabled,
+                latency: None,
+                latency_trace_active: false,
             }))
         }),
     );
@@ -449,6 +455,9 @@ struct Desktop {
     diag_generation: u64,
     diag_current: Option<diag::DeviceEntry>,
     diag_bitrate_mbps: Option<u32>,
+    diag_enabled: bool,
+    latency: Option<Arc<latency::LatencyRecorder>>,
+    latency_trace_active: bool,
 }
 impl Desktop {
     fn discover(&mut self, ctx: &egui::Context) {
@@ -523,7 +532,22 @@ impl Desktop {
             None => diag::DeviceEntry::demo(),
         });
         self.diag_bitrate_mbps = Some(bitrate.mbps());
-        self.session = Some(Session::start(ctx.clone(), self.dir.clone(), d, bitrate));
+        self.latency = if self.diag_enabled {
+            let recorder = Arc::new(latency::LatencyRecorder::new());
+            if self.latency_trace_active {
+                recorder.start_trace();
+            }
+            Some(recorder)
+        } else {
+            None
+        };
+        self.session = Some(Session::start(
+            ctx.clone(),
+            self.dir.clone(),
+            d,
+            bitrate,
+            self.latency.clone(),
+        ));
         self.draining.retain(|watch| !watch.finished());
         ctx.request_repaint();
     }
@@ -548,6 +572,7 @@ impl Desktop {
         self.note.clear();
         self.devices.clear();
         self.last_scan = None;
+        self.latency = None;
         paint::VideoPaint::clear(&self.state);
     }
     fn home(&mut self, ui: &mut egui::Ui) {
@@ -662,10 +687,10 @@ impl Desktop {
             });
         });
     }
-    fn emit(&mut self, touches: Vec<Touch>) {
+    fn emit(&mut self, touches: Vec<Touch>, input_at: Option<Instant>) {
         if let Some(s) = &self.session {
             for t in touches {
-                s.send(self.epoch, t);
+                s.send_timed(self.epoch, t, input_at);
                 self.note = format!("#{:02}  {:?}    {}, {}", t.id, t.action, t.xy[0], t.xy[1]);
             }
         }
@@ -698,7 +723,12 @@ impl Desktop {
             self.input.stop();
             self.frame = None;
             self.frame_seq = 0;
-            self.frozen = false;
+            if self.frozen {
+                self.frozen = false;
+                if let Some(recorder) = &self.latency {
+                    recorder.set_paused(false);
+                }
+            }
             self.frame_shown = Default::default();
             self.epoch = epoch;
             self.first = None;
@@ -732,7 +762,12 @@ impl Desktop {
             self.input.stop();
             self.frame = None;
             self.frame_seq = 0;
-            self.frozen = false;
+            if self.frozen {
+                self.frozen = false;
+                if let Some(recorder) = &self.latency {
+                    recorder.set_paused(false);
+                }
+            }
             self.frame_shown = Default::default();
             self.first = None;
             let (epoch, _, count, error) = self.session.as_ref().unwrap().snapshot();
@@ -789,6 +824,9 @@ impl Desktop {
                     let was_frozen = self.frozen;
                     self.stop();
                     self.frozen = !self.frozen;
+                    if let Some(recorder) = &self.latency {
+                        recorder.set_paused(self.frozen);
+                    }
                     if was_frozen {
                         self.reset_stats = true;
                     }
@@ -854,6 +892,7 @@ impl Desktop {
                 ctx: ctx.clone(),
                 seq: self.frame_seq,
                 stats: self.paint_stats.clone(),
+                latency: self.latency.clone(),
             },
         ));
         if self.show_keys || !self.input.armed() {
@@ -929,6 +968,11 @@ impl Desktop {
             self.note.clear();
         } else if self.input.armed() {
             let alt_edges = self.alt.drain();
+            let oldest_mapped = self
+                .latency
+                .as_ref()
+                .and_then(|_| self.alt.take_oldest_mapped());
+            let dispatch_at = self.latency.as_ref().map(|_| Instant::now());
             let touches = dispatch_frame(
                 &mut self.input,
                 &ctx,
@@ -938,7 +982,14 @@ impl Desktop {
                 &self.layout,
             );
             self.alt.finish();
-            self.emit(touches);
+            if let (Some(recorder), Some(at), Some(oldest)) =
+                (&self.latency, dispatch_at, oldest_mapped)
+            {
+                if let Some(elapsed) = at.checked_duration_since(oldest) {
+                    recorder.record(latency::Segment::OldestMappedMessageToDispatch, elapsed);
+                }
+            }
+            self.emit(touches, dispatch_at);
         }
         self.previous_focus = response.has_focus();
         self.frames = count;
@@ -1139,6 +1190,27 @@ impl diag::Host for DiagHost<'_> {
     }
     fn request_repaint_after(&self, delay: Duration) {
         self.ctx.request_repaint_after(delay);
+    }
+    fn recent_latency(&mut self) -> latency::LatencyReport {
+        self.desktop
+            .latency
+            .as_ref()
+            .map(|recorder| recorder.report())
+            .unwrap_or_default()
+    }
+    fn start_trace_latency(&mut self) {
+        self.desktop.latency_trace_active = true;
+        if let Some(recorder) = &self.desktop.latency {
+            recorder.start_trace();
+        }
+    }
+    fn stop_trace_latency(&mut self) -> latency::LatencyReport {
+        self.desktop.latency_trace_active = false;
+        self.desktop
+            .latency
+            .as_ref()
+            .map(|recorder| recorder.stop_trace())
+            .unwrap_or_default()
     }
 }
 impl Drop for Desktop {

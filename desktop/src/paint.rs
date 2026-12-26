@@ -1,3 +1,4 @@
+use crate::latency::LatencyRecorder;
 use crate::video::Frame;
 use eframe::egui;
 use egui_wgpu::{wgpu::*, CallbackResources, CallbackTrait, ScreenDescriptor};
@@ -5,6 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
+use std::time::Instant;
 
 // Upload three 8-bit planes. Avoid an RGB conversion and full-size CPU texture per redraw.
 const SHADER: &str = r#"
@@ -186,6 +188,7 @@ pub struct VideoPaint {
     pub ctx: egui::Context,
     pub seq: u64,
     pub stats: Arc<PaintStats>,
+    pub latency: Option<Arc<LatencyRecorder>>,
 }
 impl CallbackTrait for VideoPaint {
     fn prepare(
@@ -201,6 +204,7 @@ impl CallbackTrait for VideoPaint {
                 return vec![];
             }
         }
+        let prepare_at = Instant::now();
         if res
             .get::<Resources>()
             .is_none_or(|r| r.last.size != self.frame.size)
@@ -221,6 +225,11 @@ impl CallbackTrait for VideoPaint {
             );
         }
         r.last = self.frame.clone();
+        if let (Some(recorder), Some(published_at)) =
+            (&self.latency, self.frame.timing.published_at)
+        {
+            recorder.record_prepare(self.seq, published_at, prepare_at);
+        }
         vec![]
     }
     fn paint(
@@ -229,11 +238,15 @@ impl CallbackTrait for VideoPaint {
         pass: &mut RenderPass<'static>,
         res: &CallbackResources,
     ) {
+        let paint_at = Instant::now();
         let r = res.get::<Resources>().unwrap();
         pass.set_pipeline(&r.pipeline);
         pass.set_bind_group(0, &r.bind, &[]);
         pass.draw(0..3, 0..1);
         self.stats.record(self.seq);
+        if let Some(recorder) = &self.latency {
+            recorder.record_paint(self.seq, paint_at);
+        }
         if !self.shown.swap(true, Ordering::AcqRel) {
             self.ctx.request_repaint();
         }
