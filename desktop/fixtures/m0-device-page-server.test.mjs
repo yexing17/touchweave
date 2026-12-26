@@ -84,6 +84,8 @@ try {
   assert.match(wrapperText, /<iframe[^>]+src="\/m0-touch-test\.html"/);
   assert.ok(!/(src|href)=["']https?:/i.test(wrapperText), "wrapper has no external resource URLs");
   assert.ok(!/fetch\(["']https?:/i.test(wrapperText), "wrapper posts only to same-origin local routes");
+  assert.match(wrapperText, /keepalive:\s*false/, "wrapper fetch disables keepalive");
+  assert.ok(!/keepalive:\s*true/.test(wrapperText), "wrapper fetch does not use keepalive");
 
   const fixture = await request(port, "GET", "/m0-touch-test.html");
   assert.equal(fixture.status, 200);
@@ -160,6 +162,25 @@ try {
   const state2 = JSON.parse(fs.readFileSync(statePath, "utf8"));
   assert.equal(state2.heartbeat_seq, 2);
   assert.equal(state2.visible, false);
+
+  const hbBody = JSON.stringify({
+    ready: true,
+    title: "TouchWeave · M0.1 独立触摸测试页",
+    visible: true,
+    focused: true,
+    active: 0,
+    count: 0,
+    zero: "已归零",
+  });
+  for (let i = 0; i < 260; i += 1) {
+    const res = await request(port, "POST", "/__heartbeat", hbBody);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.connection, "close", "each response closes its connection");
+  }
+  const state3 = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  assert.equal(state3.heartbeat_seq, 2 + 260, "heartbeat sequence advances across 260 requests");
+  assert.equal(state3.active, 0);
+  assert.equal(state3.zero, "已归零");
 
   const files = fs.readdirSync(tmpDir).sort();
   assert.deepEqual(files, ["page-events.jsonl", "page-state.json", "ready.json"]);

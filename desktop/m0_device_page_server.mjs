@@ -75,7 +75,7 @@ const wrapperHtml = `<!doctype html>
         body: JSON.stringify(body),
         cache: "no-store",
         credentials: "omit",
-        keepalive: true
+        keepalive: false
       }).catch(function () {});
     } catch (_) { return Promise.resolve(); }
   }
@@ -154,6 +154,7 @@ function send(res, status, headers, body) {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     ...headers,
+    "Connection": "close",
   });
   if (body === undefined) res.end();
   else res.end(body);
