@@ -21,9 +21,9 @@ touchweave-m0.exe --cli <session-name> [--timeout-ms <100..60000>] <command> [ar
 | 命令 | 行为 |
 | --- | --- |
 | `devices` | 返回当前会话脱敏设备列表（仅 `transport_id`、`connection`、`status`、`offline`、`selectable`；不含设备名/序列号）。 |
-| `status` | 只读状态：`state`、`generation`、当前设备、码率（Mbps）、视频 epoch、解码/独立绘制/跳过计数、前台显示帧就绪、错误、trace 状态。 |
+| `status` | 只读状态：`state`、`generation`、当前设备、码率（Mbps）、`max_size` 分辨率档（原生 `0`、长边 ≤1600 为 `1600`，无活动会话为 `null`）、视频 epoch、解码/独立绘制/跳过计数、前台显示帧就绪、错误、trace 状态。 |
 | `metrics` | 只读计数快照：解码帧、独立绘制回调帧、跳过帧、播放 epoch、会话代次、`paint_independent_of_decode: true`；含当前会话近 240 个样本的分段时延 `latency`。 |
-| `select <transport-id>` | 必须精确匹配当前列表中的唯一在线目标；复用现有选机入口并进入只读预览。不修改前台保护，不自动接管，不发送任何键鼠/触摸。 |
+| `select <transport-id> [--max-size 0\|1600]` | 必须精确匹配当前列表中的唯一在线目标；复用现有选机入口并进入只读预览。不传 `--max-size` 时沿用 GUI 当前分辨率选择；显式 `0`（原生）或 `1600`（长边 ≤1600）仅作用于本次会话，不改写 GUI 选择。不修改前台保护，不自动接管，不发送任何键鼠/触摸。 |
 | `stop` | 停止已激活的输入会话（等同停止输入，不注入新事件）。幂等。 |
 | `back` | 停止当前会话并返回设备页。幂等。 |
 | `capture` | 显式将**当前已绘制帧**保存到固定私有目录的 `captures/current.ppm`；不接受路径参数。 |

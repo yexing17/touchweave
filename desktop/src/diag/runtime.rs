@@ -271,6 +271,12 @@ impl Runtime {
                             .bitrate_mbps
                             .map_or(Json::Null, |v| Json::UInt(v as u64)),
                     ),
+                    (
+                        "max_size",
+                        snapshot
+                            .max_size
+                            .map_or(Json::Null, |v| Json::UInt(v as u64)),
+                    ),
                     ("video", video_json(&snapshot)),
                     ("input_armed", Json::Bool(snapshot.input_armed)),
                     ("error", error_json(&snapshot)),
@@ -299,7 +305,7 @@ impl Runtime {
                     ("latency", latency_json(&latency)),
                 ]))
             }
-            "select" => self.select(&args[0], host),
+            "select" => self.select(args, host),
             "stop" => {
                 host.stop()?;
                 let snapshot = host.snapshot();
@@ -445,11 +451,20 @@ impl Runtime {
         ]))
     }
 
-    fn select(&mut self, target: &str, host: &mut dyn Host) -> Result<Json, CmdError> {
+    fn select(&mut self, args: &[String], host: &mut dyn Host) -> Result<Json, CmdError> {
+        let target = &args[0];
+        let max_size = match args {
+            [_, _, value] => Some(
+                value
+                    .parse::<u32>()
+                    .map_err(|_| CmdError::new("bad_arguments", "invalid --max-size"))?,
+            ),
+            _ => None,
+        };
         let devices = host.devices();
         let matches: Vec<&DeviceEntry> = devices
             .iter()
-            .filter(|d| d.transport_id == target)
+            .filter(|d| d.transport_id == *target)
             .collect();
         if matches.is_empty() {
             return Err(CmdError::new(
@@ -476,7 +491,7 @@ impl Runtime {
                 "offline demo is not listed",
             ));
         }
-        host.select_target(target)?;
+        host.select_target(target, max_size)?;
         let snapshot = host.snapshot();
         let readonly_preview =
             snapshot.session_active && snapshot.state == State::Preview && !snapshot.input_armed;
@@ -490,6 +505,12 @@ impl Runtime {
             ("selected", entry.to_json()),
             ("state", string(snapshot.state.as_str())),
             ("generation", Json::UInt(snapshot.generation)),
+            (
+                "max_size",
+                snapshot
+                    .max_size
+                    .map_or(Json::Null, |v| Json::UInt(v as u64)),
+            ),
             ("readonly_preview", Json::Bool(true)),
             ("input_armed", Json::Bool(snapshot.input_armed)),
         ]))

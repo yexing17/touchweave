@@ -2,7 +2,7 @@
 
 use super::{
     json::{self, obj, string, Json},
-    validate_session_name, CmdError, REQUEST_SCHEMA, SCHEMA,
+    valid_max_size, validate_session_name, CmdError, REQUEST_SCHEMA, SCHEMA,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,14 +213,18 @@ pub(crate) fn validate_command_args(command: &str, args: &[String]) -> Result<()
         ));
     }
     if command == "select" {
-        if args.len() != 1 {
+        let valid = match args {
+            [target] => valid_target(target),
+            [target, flag, value] => {
+                valid_target(target) && flag == "--max-size" && valid_max_size(value)
+            }
+            _ => false,
+        };
+        if !valid {
             return Err(CmdError::new(
                 "bad_arguments",
-                "select requires exactly one transport-id",
+                "select requires <transport-id> [--max-size 0|1600]",
             ));
-        }
-        if !valid_target(&args[0]) {
-            return Err(CmdError::new("bad_arguments", "invalid transport-id"));
         }
         return Ok(());
     }
