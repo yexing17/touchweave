@@ -353,6 +353,12 @@ class CliFromRawTest(unittest.TestCase):
             self.assertEqual(raw['schema'], startup_probe.RAW_SCHEMA)
             self.assertEqual(raw['environment']['display_hz'], 32)
             self.assertEqual(raw['preconditions']['cache_present_before'], True)
+            self.assertEqual(raw['sampling']['mode'], 'home_path')
+            self.assertEqual(raw['sampling']['exe_args'], [])
+            self.assertEqual(raw['sampling']['response_timeout_ms'], 300)
+            self.assertEqual(raw['sampling']['poll_interval_ms'], 8)
+            self.assertEqual(raw['sampling']['max_attempts'], 4)
+            self.assertFalse(raw['sampling']['transport_connection_attempted'])
             self.assertNotIn(str(root), json.dumps(raw, ensure_ascii=False))
             suite = json.loads(suite_out.read_text(encoding='utf8'))
             self.assertEqual(len([s for s in suite['samples']

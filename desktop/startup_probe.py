@@ -424,6 +424,43 @@ def _assemble_raw(exe, cache_dir, cache_before, helper, args, version):
         'schema': RAW_SCHEMA,
         'exe': Path(exe).name,
         'target_samples': args.samples,
+        'sampling': {
+            'mode': 'home_path',
+            'exe_args': [],
+            'device_discovery': 'normal asynchronous home-page list only; no selection',
+            'transport_connection_attempted': False,
+            'warmup_launches': args.warmup,
+            'target_valid_samples': args.samples,
+            'max_attempts': (
+                args.max_attempts if args.max_attempts is not None
+                else args.samples + 5
+            ),
+            'poll_interval_ms': 8,
+            'timeout_ms': args.timeout_ms,
+            'response_timeout_ms': args.response_timeout_ms,
+            'exit_timeout_ms': args.exit_timeout_ms,
+            'settle_ms': args.settle_ms,
+            'primary_control': args.primary_name,
+            'secondary_control': args.secondary_name,
+            'timing_start': (
+                'immediately before Process.Start of outer one-file EXE'
+            ),
+            'timing_end': (
+                'UIA home controls enabled/visible/invokable plus bounded '
+                'WM_NULL and UIA reread response check'
+            ),
+            'overhead_excluded': [
+                'helper compilation and helper startup',
+                'warm-up launches',
+                'window close and cleanup wait',
+                'inter-sample settle delay',
+            ],
+            'overhead_included': [
+                'launcher package validation and extraction check',
+                'inner process, window, GPU and accessibility init',
+                'UIA tree queries and ~8 ms polling interval',
+            ],
+        },
         'environment': environment,
         'preconditions': preconditions,
         'package': package,

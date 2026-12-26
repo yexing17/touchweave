@@ -73,7 +73,7 @@ python -I desktop/startup_probe.py --from-raw desktop/target/perf/warm-start-raw
 python -I desktop/perf_report.py desktop/target/perf/warm-start-suite.json --format markdown
 ```
 
-Windows 助手 `desktop/uia_start_probe.cs` 由工具按需用系统 .NET Framework 4.x `csc.exe` 编译，只在交互式桌面会话运行。`--from-raw` 可在不启动 GUI 的情况下重建套件与报告；对象测试在 `desktop/tests/test_startup_probe.py`。
+Windows 助手 `desktop/uia_start_probe.cs` 由工具按需用系统 .NET Framework 4.x `csc.exe` 编译，只在交互式桌面会话运行。`--from-raw` 可在不启动 GUI 的情况下重建套件与报告；对象测试在 `desktop/tests/test_startup_probe.py`。原始 JSON 同时记录采样模式（首页路径、无参数、未连接设备）与开销口径；本轮 Windows 10 x64、32 Hz 会话实测见 [M0.3-WARM-START.md](M0.3-WARM-START.md)。
 
 ### 输入 schema · `touchweave.perf.v1`
 

@@ -425,36 +425,40 @@ internal static class Program {
             bool needsInvoke, out string observed) {
         observed = "";
         List<string> names = new List<string>();
+        int total = -1;
         try {
             Condition cond = new PropertyCondition(
                 AutomationElement.ControlTypeProperty, type);
             AutomationElementCollection all = window.FindAll(TreeScope.Descendants, cond);
-            foreach (AutomationElement el in all) {
-                string label = "";
-                try { label = el.Current.Name ?? ""; } catch { }
-                if (label.Length > 0 && names.Count < 8 && !names.Contains(label)) {
-                    names.Add(label);
-                }
-                if (label != name) continue;
-                try {
-                    if (!el.Current.IsEnabled) continue;
-                    if (el.Current.IsOffscreen) continue;
-                    System.Windows.Rect rect = el.Current.BoundingRectangle;
-                    if (rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0) continue;
-                    if (needsInvoke) {
-                        object pattern;
-                        if (!el.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) {
-                            continue;
-                        }
+            total = all == null ? -1 : all.Count;
+            if (all != null) {
+                foreach (AutomationElement el in all) {
+                    string label = "";
+                    try { label = el.Current.Name ?? ""; } catch { }
+                    if (label.Length > 0 && names.Count < 8 && !names.Contains(label)) {
+                        names.Add(label);
                     }
-                    return el;
-                } catch { }
+                    if (label != name) continue;
+                    try {
+                        if (!el.Current.IsEnabled) continue;
+                        if (el.Current.IsOffscreen) continue;
+                        System.Windows.Rect rect = el.Current.BoundingRectangle;
+                        if (rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0) continue;
+                        if (needsInvoke) {
+                            object pattern;
+                            if (!el.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) {
+                                continue;
+                            }
+                        }
+                        return el;
+                    } catch { }
+                }
             }
         } catch (Exception ex) {
-            observed = ex.GetType().Name;
+            observed = "count=" + total + " " + ex.GetType().Name;
             return null;
         }
-        observed = String.Join(",", names.ToArray());
+        observed = "count=" + total + " names=[" + String.Join(",", names.ToArray()) + "]";
         return null;
     }
 
@@ -490,33 +494,49 @@ internal static class Program {
             stage = "child";
             double deadline = opt.TimeoutMs;
             while (sw.Elapsed.TotalMilliseconds < deadline) {
-                if (window == null) {
-                    if (childPid == 0) childPid = FindTouchWeaveChild(launcherPid, initialPids);
-                    if (childPid != 0) {
-                        Process child;
-                        if (TryGetProcess(childPid, out child)) {
-                            try {
-                                if (childStartTicks == 0) {
-                                    childStartTicks = child.StartTime.ToUniversalTime().Ticks;
-                                }
-                            } catch { }
-                            try {
-                                if (child.HasExited) {
-                                    error = "child window process exited early";
-                                    stage = "window";
-                                    break;
-                                }
-                            } catch { }
-                            IntPtr h;
-                            AutomationElement found = FindOwnedWindow(childPid, child, out h);
-                            if (found != null) {
-                                window = found;
-                                windowHandle = h;
-                                windowFound = true;
-                                res.WindowFoundMs = sw.Elapsed.TotalMilliseconds;
+                if (childPid == 0) childPid = FindTouchWeaveChild(launcherPid, initialPids);
+                if (childPid != 0) {
+                    Process child;
+                    if (TryGetProcess(childPid, out child)) {
+                        try {
+                            if (childStartTicks == 0) {
+                                childStartTicks = child.StartTime.ToUniversalTime().Ticks;
                             }
+                        } catch { }
+                        bool childExited = false;
+                        try { childExited = child.HasExited; } catch { }
+                        if (childExited) {
+                            error = "child window process exited early";
+                            stage = "window";
                             try { child.Dispose(); } catch { }
+                            break;
                         }
+                        // winit replaces its initial top-level window handle while
+                        // preparing the GPU surface, so always track the current
+                        // MainWindowHandle instead of caching the first handle.
+                        IntPtr currentHandle = IntPtr.Zero;
+                        try {
+                            child.Refresh();
+                            currentHandle = child.MainWindowHandle;
+                        } catch { }
+                        if (currentHandle != IntPtr.Zero && currentHandle != windowHandle) {
+                            try {
+                                AutomationElement fresh = AutomationElement.FromHandle(currentHandle);
+                                if (fresh != null) {
+                                    window = fresh;
+                                    windowHandle = currentHandle;
+                                    windowFound = true;
+                                    if (Double.IsNaN(res.WindowFoundMs)) {
+                                        res.WindowFoundMs = sw.Elapsed.TotalMilliseconds;
+                                    }
+                                    primary = null;
+                                    secondary = null;
+                                    primaryObserved = "";
+                                    secondaryObserved = "";
+                                }
+                            } catch { }
+                        }
+                        try { child.Dispose(); } catch { }
                     }
                 }
                 if (window != null) {
@@ -574,12 +594,28 @@ internal static class Program {
             }
             if (!res.Ok && error.Length == 0) {
                 if (stage == "controls" || stage == "response") {
+                    string winInfo = "";
+                    try {
+                        if (window != null) {
+                            int allCount = -1;
+                            try {
+                                AutomationElementCollection every = window.FindAll(
+                                    TreeScope.Descendants, Condition.TrueCondition);
+                                allCount = every == null ? -1 : every.Count;
+                            } catch { }
+                            winInfo = String.Format(CultureInfo.InvariantCulture,
+                                ", window_name=[{0}], window_pid={1}, child_pid={2}, hwnd={3}, native={4}, descendants={5}",
+                                Trim(window.Current.Name), window.Current.ProcessId,
+                                childPid, windowHandle.ToInt64(),
+                                window.Current.NativeWindowHandle, allCount);
+                        }
+                    } catch { winInfo = ", window_info=unavailable"; }
                     error = String.Format(CultureInfo.InvariantCulture,
-                        "timeout waiting for UIA home controls (window={0}, primary={1}, secondary={2}, buttons=[{3}], checkboxes=[{4}])",
+                        "timeout waiting for UIA home controls (window={0}, primary={1}, secondary={2}, buttons=[{3}], checkboxes=[{4}]{5})",
                         windowFound ? "yes" : "no",
                         primary != null ? "yes" : "no",
                         secondary != null ? "yes" : "no",
-                        Trim(primaryObserved), Trim(secondaryObserved));
+                        Trim(primaryObserved), Trim(secondaryObserved), winInfo);
                 } else {
                     error = "timeout waiting for launched window (" + stage + ")";
                 }
