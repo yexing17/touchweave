@@ -60,12 +60,12 @@ Windows 10 x64 远程桌面会话断开，POCO F2 Pro（lmi，Android 10）横�
 
 ## M0.2 生命周期合成验证 · 2026-12-26（#5）
 
-**结论（仅合成回环）**：连接与首帧取消、迟到响应隔离、停止队列语义、正常释放、失联停发、重连仅预览、自有资源清理与旧会话停止门控的合成路径通过。会话 Drop 不再同步等待 ADB 子进程或套接字清理；清理在工作线程继续。未在真实手机或可交互桌面复核：手机端是否残留触点、实际抬手反馈、其他工具的真实 ADB 进程/转发以及真实窗口返回耗时均未测，T24、T35、T41 不整体标记通过。
+**结论（仅合成回环与隔离假 ADB）**：连接与首帧取消、迟到响应隔离、停止队列语义、正常释放、失联停发、重连仅预览、自有资源清理与旧会话停止门控的合成路径通过；隔离假 ADB 子进程驱动的真实 `Tunnel::open` 取消与清理回归通过。会话 Drop 不再同步等待 ADB 子进程或套接字清理；清理在工作线程继续。未在真实手机、真实 ADB 或可交互桌面复核：手机端是否残留触点、实际抬手反馈、其他工具的真实 ADB 进程/转发以及真实窗口返回耗时均未测，T24、T35、T41 不整体标记通过。
 
 ### 环境、构建与操作
 
 - 环境：Windows 10 x64，当前桌面会话断开，未连接或操作手机；Rust 1.101.0 release；离线 GPU 回读使用 wgpu Vulkan；FFmpeg 8 仅用于既有回环视频用例。
-- 构建：基线 `5831591` 加本议题改动，本议题提交时全套 26 项通过；合并集成分支后全套 65 项（单元 44、集成 8、合成 13）通过。`cargo test --locked --release --manifest-path desktop/Cargo.toml -- --include-ignored`；串行复测加 `--test-threads=1` 获得下表时长。`cargo clippy --locked --release --manifest-path desktop/Cargo.toml --all-targets -- -D warnings` 与 `cargo fmt` 通过。
+- 构建：基线 `5831591` 加本议题改动，本议题提交时全套 26 项通过；合并集成分支后全套 65 项（单元 44、集成 8、合成 13）通过。补入隔离假 ADB 子进程链路回归后，在 `ticket/5-live`（基线 `7557c54`）独立 target 复测全套 75 项通过（单元 49、集成 13、合成 13，含原 2 项 ignored 回环；其中集成 `service_version_ci` 按既有方式包含 `adb.rs`，因此也执行同一组 adb 测试）：`cargo test --offline --locked -j 4 --target-dir target/live5-target -- --include-ignored --test-threads=1`。`cargo clippy --offline --locked -j 4 --target-dir target/live5-target --all-targets -- -D warnings` 与 `cargo fmt -- --check` 通过。
 - 合成入口：本机回环 TCP 双通道、伪首帧、可阻塞/可控放行的写入端、可控延迟门与长命令子进程（`ping -n 30` 模拟阻塞 ADB）；测试目录使用不存在的隔离路径，不调用真实 ADB 设备操作。`wait_background` 在窗口关闭后最多等待 10 s 以覆盖最坏路径（短转发 2 s、按唯一 socket 名查列 2 s、移除自有转发 2 s、删除远端文件 2 s），返回值超时会向标准错误报告；正常路径立即返回。
 - 计时口径：下表微秒/毫秒是测试线程用 `Instant` 包住 `Session` 的 `Drop`、`stop`、`cancel` 调用或从取消/停止请求到清理完成（`Shared.done`）测得的耗时；不是实际交互窗口的返回/绘制耗时，后者因桌面断开未测。清理耗时从取消、停止或 Drop 之前起算，包含对端读取与线程收尾，不把读取 EOF 之后的尾段当总耗时。
 
@@ -83,13 +83,26 @@ Windows 10 x64 远程桌面会话断开，POCO F2 Pro（lmi，Android 10）横�
 | T35 旋转/旧 epoch 排队 | 首帧后推进会话 epoch（模拟方向/尺寸变化），再投递旧 epoch 按下 | 旧 epoch 触摸被拒绝、零写入、错误提示 | `stale_epoch_touch_is_rejected_without_writing`：报“视频会话已改变”，控制端 0 字节，会话取消；协议层 `split_stream_and_rotation` 仍通过 | 合成通过 |
 | T41 反复进入退出 | 连续 20 次创建待连接会话并 Drop，分别等待清理完成 | 每次返回不等待清理；20 次后台清理都结束 | `repeated_enter_exit_cleanup_stays_off_ui_thread`：最大 Drop 3 µs，平均清理 7.8 ms，20 次完成 | 合成通过 |
 | T24/T35 旧会话停止门控 | 旧会话连接含首帧，停止/清理后台延迟 150 ms；新接管判定要求旧停止释放已完成 | 旧停止释放完成前禁止新接管，且不阻塞 UI Drop | `session_watch_stays_pending_until_background_stop_ends`：Drop 10 µs，停止完成前 `watch.finished()==false`，150 ms 后台结束后为 true；`can_take_over` 在 `settled=false` 时为 false | 合成通过 |
-| T24/T35/T41 自有资源清理 | 核对已推包/已获端口清理计划、按唯一 `scrcpy_<sid>` 远端 socket 名筛选 `forward --list`、自有长命令子进程回收；测试目录为不存在的隔离路径 | 只杀自有子进程，只移除自有端口/远端文件；按唯一 socket 名回收未知端口的自有转发；不执行 `kill-server`；不影响其他转发 | `cleanup_plan_targets_only_own_forward_and_remote_file`：精确为 `-t 42 forward --remove tcp:34567` 与 `-t 42 shell rm -f /data/local/tmp/tw-own.jar`；`owned_forward_list_matches_only_unique_socket`：仅匹配本 socket 的两项，忽略其他 socket 与非匹配行；`tunnel_drop_kills_its_server_child_promptly`：Drop 1.1 ms 且子进程管道 EOF | 合成通过（真实 ADB 未执行） |
+| T24/T35/T41 自有资源清理 | 核对已推包/已获端口清理计划、按唯一 `scrcpy_<sid>` 远端 socket 名筛选 `forward --list`、自有长命令子进程回收；测试目录为不存在的隔离路径 | 只杀自有子进程，只移除自有端口/远端文件；按唯一 socket 名回收未知端口的自有转发；不执行 `kill-server`；不影响其他转发 | `cleanup_plan_targets_only_own_forward_and_remote_file`：精确为 `-t 42 forward --remove tcp:34567` 与 `-t 42 shell rm -f /data/local/tmp/tw-own.jar`；`owned_forward_list_matches_only_unique_socket_and_serial`：仅匹配本 serial + 本 socket 的两项，忽略其他 serial、其他 socket 与非匹配行；`tunnel_drop_kills_its_server_child_promptly`：Drop 1.1 ms 且子进程管道 EOF | 合成通过（真实 ADB 未执行） |
+| T24/T35/T41 假 ADB 子进程真实链路 | 用 `rustc` 编译隔离临时目录中的可控 `fake_adb`，以已校验官方 `scrcpy-server` 驱动真实 `Tunnel::open`；假 ADB 落盘模拟远端文件、转发表与调用日志，覆盖 push/forward 已产生副作用但回执迟到时取消、forward 超时未知端口回收、握手期取消与正常 Drop，同时预置同机无关转发 | 取消/超时返回错误且不挂起；仅清理本次远端文件与自有转发（serial + 唯一 socket 或已知端口）；不执行 `kill-server`；无关转发保持原样；服务子进程被终止 | 5 项测试通过（见下）；红测发现 `owned_forwards` 忽略 serial，会对其他设备同名 socket 转发发出 `-t 42 forward --remove tcp:49999`，最小修复为 `Tunnel` 保存设备 serial 并按 serial + socket 过滤后复测通过 | 合成通过（仅隔离假 ADB；真实 ADB 与真机未执行） |
 | 桌面离屏可运行性 | 发布 exe `--probe` 与 `--smoke`（离线演示，无手机） | 建窗、GPU 回读与关闭后后台清理不挂起 | `--probe` 总 3.60 s（`home_gpu_ms=616`）；`--smoke` 总 6.89 s（Vulkan，`rendered=1110x680 first_update_ms=1013 decoded=246`，无错误输出） | 离屏冒烟通过，非交互/真机 |
+
+### 假 ADB 子进程真实链路回归（2026-12-26，本轮补充）
+
+- 环境与隔离：`bin/live5`（`ticket/5-live` @ `7557c54`），独立 `target/live5-target`；`desktop/target/m0-win64` 仅本地复制已暂存的官方 `scrcpy-server`、FFmpeg 动态库与 `demo.twv`，不提交二进制、不调用真实 ADB、不启动 GUI、不操作手机。假 ADB 源在 `desktop/tests/fixtures/fake_adb.rs`，测试在 `desktop/src/adb.rs`。
+- 定向命令：`source bin/m0-tools/env.sh` 后在 `bin/live5/desktop` 执行 `cargo test --offline --locked -j 4 --target-dir target/live5-target --bins fake_adb -- --test-threads=1 --nocapture`。
+- 实测（`--test-threads=1`）：
+  - `fake_adb_push_cancel_after_side_effect_cleans_remote_and_spares_forwards`：push 已写入模拟远端文件并延迟 5 s 回执，取消后约 368 ms 返回 `Interrupted`，`push-returned` 标记不存在（迟到的 push 回执未到达），`shell rm -f` 清除远端文件，未调用 forward，预置转发不变。
+  - `fake_adb_forward_late_result_after_cancel_removes_own_port_and_remote_file`：forward 已创建并延迟 0.8 s 返回端口，取消后端口仍迟到，打开约 1.20 s 返回 `Interrupted`；按本次端口执行 `forward --remove tcp:45678` 与 `shell rm -f`，未触碰 `tcp:41001`/`tcp:41002` 无关转发。
+  - `fake_adb_forward_timeout_reclaims_unknown_port_and_spares_other_device_forward`：forward 2 s 超时后按 `forward --list` 回收未知端口（约 2.53 s 返回超时错误）；`FAKE123 tcp:45678` 被移除，同机 `FAKE123 tcp:41002`、`OTHER_DEV tcp:41001` 及 `OTHER_DEV tcp:49999`（同名 socket）保留。
+  - `fake_adb_cancel_during_handshake_kills_server_and_cleans_tunnel` 与 `fake_adb_normal_open_drop_cleans_own_resources`：握手期取消和正常打开后 Drop 均终止假服务子进程（心跳文件 300 ms 后不再变化）、删除远端文件与自有转发，保留无关转发，全程无 `kill-server`。
+- 发现与最小修复（红测在前）：旧 `owned_forwards` 只比对远端 socket 名，忽略 `forward --list` 第一列 serial；当另一设备存在同名 socket 转发时，清理会额外发出 `-t 42 forward --remove tcp:49999`（红测日志记录该调用）。修复后 `Tunnel` 保存所选设备 serial，按 serial 与唯一 socket 双重过滤；原单元用例扩展为同时验证 serial 过滤。
+- 未测：真实 ADB server、真实手机、真实拔线/重连、手机端触点释放与真实窗口返回耗时。**实际拔线仍属未测。**
 
 ### 剩余真机步骤（未测）
 
 1. 在可交互 Windows 桌面与授权测试手机（USB、无线分开）通过实际窗口操作：在延迟握手/等待首帧时分别点返回、切换设备、切窗失焦、旋转、关闭窗口；记录实际窗口返回与绘制耗时、真实清理耗时，核对本次 `adb forward`（含未知端口按唯一 socket 回收）、临时 `scrcpy-server` 与自有子进程清除，同时核对其他工具进程与转发保持不变。
 2. 接管中按住 Q/方向/空格等键实拔数据线并重连：分别记录桌面本地立即停发、错误与残留风险提示、旧队列丢弃、重新选择后只进入只读预览且不自动重放；在手机端触摸测试页单独取证残留触点与真实抬手，未取得手机证据前“实际抬手”保持未测。
 3. 复核连接后失焦/最小化、持键旋转、反复进入退出时的真机触摸反馈；当前仅有窗口事件/接管判定、停止代际释放与旧输入释放的合成验证，不能据此宣称手机端已释放。
-4. 用真实 ADB server 与测试手机验证 push/forward/握手各阶段取消、未知端口转发列表回收、窗口关闭时后台清理与进程退出等待（含 10 s 超时告警）；当前只验证长命令被杀、清理参数、唯一 socket 匹配、自有子进程回收与回环通道。
+4. 用真实 ADB server 与测试手机验证 push/forward/握手各阶段取消、未知端口转发列表回收、窗口关闭时后台清理与进程退出等待（含 10 s 超时告警）；当前已用隔离假 ADB 子进程验证真实 `Tunnel::open` 的取消/清理副作用与 serial+socket 过滤，但真实 ADB server、真机、实际拔线/重连与窗口交互仍未测。
 5. Linux/macOS 实机运行与交互输入（#4）另行验收；本轮未改输入映射逻辑。仅“发出消息”不表示手机触摸已验证。
