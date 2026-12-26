@@ -182,6 +182,14 @@ try {
   assert.equal(state3.active, 0);
   assert.equal(state3.zero, "已归零");
 
+  const lineAfter = "round=1 seq=2 t_ms=99.5 type=pointerdown pointerId=8 x=10 y=20 active=1 cancels=0";
+  const eventAfter = await request(port, "POST", "/__events", JSON.stringify({ lines: [lineAfter] }));
+  assert.equal(eventAfter.status, 204);
+  assert.equal(eventAfter.headers.connection, "close");
+  const recordsAfter = fs.readFileSync(eventsPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(recordsAfter.length, 2, "event forwarding still writes after 260 heartbeats");
+  assert.equal(recordsAfter[1].line, lineAfter);
+
   const files = fs.readdirSync(tmpDir).sort();
   assert.deepEqual(files, ["page-events.jsonl", "page-state.json", "ready.json"]);
   console.log("device page server tests passed");
