@@ -126,13 +126,29 @@ public class TouchWeaveLibrary {
         root["profiles"] = list; return JsonText.Pretty(root);
     }
     public void Save(string path) {
-        string text = Serialize(); string dir = Path.GetDirectoryName(Path.GetFullPath(path)); if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+        string text = Serialize();
+        // Never replace a readable library with data that cannot be loaded again.
+        Parse(text);
+        string dir = Path.GetDirectoryName(Path.GetFullPath(path)); if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
         string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp"; string backup = path + ".bak";
         try {
             using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { byte[] b = Utf8.GetBytes(text); fs.Write(b, 0, b.Length); fs.Flush(true); }
-            if (File.Exists(path)) { File.Replace(tmp, path, backup, true); if (File.Exists(backup)) File.Delete(backup); }
+            if (File.Exists(path)) File.Replace(tmp, path, backup, true);
             else File.Move(tmp, path);
         } catch { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } throw; }
+    }
+    public static TouchWeaveLibrary RestoreBackup(string path) {
+        string backup = path + ".bak";
+        if (!File.Exists(backup)) throw new FileNotFoundException("没有可用的本地库备份", backup);
+        TouchWeaveLibrary recovered = Load(backup);
+        byte[] bytes = File.ReadAllBytes(backup);
+        string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try {
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { fs.Write(bytes, 0, bytes.Length); fs.Flush(true); }
+            if (File.Exists(path)) File.Replace(tmp, path, null, true);
+            else File.Move(tmp, path);
+        } catch { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } throw; }
+        return recovered;
     }
     static Dictionary<string, object> Obj(object o, string where) { var d = o as Dictionary<string, object>; if (d == null) throw new FormatException(where + " 必须是对象"); return d; }
     static List<object> Arr(object o, string where) { var l = o as List<object>; if (l == null) throw new FormatException(where + " 必须是数组"); return l; }

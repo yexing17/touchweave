@@ -66,6 +66,9 @@ public class RuntimeSession {
         this.modules = modules; this.byInput = byInput; pool = new PointerPool(capacity); W = w; H = h; this.emit = emit; IsActive = true;
     }
     public IList<string> HeldInputs { get { return heldInputs.OrderBy(x => x, StringComparer.Ordinal).ToList(); } }
+    public bool Owns(string input) {
+        string canonical; return InputCode.TryNormalize(input, out canonical) && heldInputs.Contains(canonical);
+    }
     void Send(string action, RuntimeModule m, string port, string input, int pointer, int[] p) {
         var o = new TouchOutput { Action = action, InstanceId = m.Def.Id, Port = port, Input = input, PointerId = pointer, X = p[0], Y = p[1], W = W, H = H };
         if (emit != null) emit(o);
@@ -177,7 +180,6 @@ public static class RuntimeFactory {
         }
         var byInput = new Dictionary<string, InputBinding>(StringComparer.Ordinal);
         foreach (var m in runtimeModules) {
-            if (m.Def.Type == ModuleTypes.State) continue;
             foreach (string port in ModuleTypes.RequiredInputs(m.Def)) {
                 string key = PortRef.Make(m.Def.Id, port); string raw;
                 if (!profile.Bindings.TryGetValue(key, out raw)) continue;
@@ -213,10 +215,25 @@ public static class RuntimeFactory {
         var result = new RuntimeBuildResult();
         if (caps == null) caps = DefaultCapabilities();
         DesignProfile ep = local.EffectiveProfile();
-        CalibrationEvaluation ce = CalibrationManager.Evaluate(local, device);
-        foreach (var e in ce.Errors) result.Errors.Add(e);
-        foreach (var te in ce.Targets) if (!te.Resolved) result.Errors.Add(te.ToString());
+        ValidationResult vr = ProfileValidator.ForEnable(ep, caps.MaxPointers, caps.Orientations);
+        result.Validation = vr;
+        foreach (var issue in vr.Issues) { if (issue.IsWarning) AddUnique(result.Warnings, issue.Message); else AddUnique(result.Errors, issue.Message); }
         if (result.Errors.Count > 0) return result;
-        return Build(ep, ce.Points, device.Width, device.Height, caps, emit);
+        CalibrationEvaluation ce = CalibrationManager.Evaluate(local, device);
+        foreach (var e in ce.Errors) AddUnique(result.Errors, e);
+        foreach (var te in ce.Targets) if (!te.Resolved) AddUnique(result.Errors, te.ToString());
+        if (result.Errors.Count > 0) return result;
+        var seen = new List<KeyValuePair<string, int[]>>();
+        foreach (string port in ProfileValidator.RequiredTargetPorts(ep, true)) {
+            int[] px; if (!ce.Points.TryGetValue(port, out px)) continue;
+            foreach (var prior in seen) if (prior.Value[0] == px[0] && prior.Value[1] == px[1]) AddUnique(result.Warnings, "目标位置重合：" + prior.Key + " 与 " + port);
+            seen.Add(new KeyValuePair<string, int[]>(port, px));
+        }
+        var built = Build(ep, ce.Points, device.Width, device.Height, caps, emit);
+        if (!built.Success) return built;
+        built.Validation = result.Validation;
+        foreach (var w in result.Warnings) AddUnique(built.Warnings, w);
+        return built;
     }
+    static void AddUnique(List<string> list, string text) { if (!string.IsNullOrEmpty(text) && !list.Contains(text)) list.Add(text); }
 }

@@ -226,6 +226,10 @@ public class LocalProfile {
         Notify();
     }
     public void ApplyPublicBindings(Dictionary<string, string> updates, bool overwritePersonal) {
+        var candidate = Public.Clone();
+        foreach (var kv in updates) candidate.Bindings[kv.Key] = kv.Value;
+        ValidationResult vr = ProfileValidator.Validate(candidate, null, null, false, false);
+        if (!vr.IsValid) throw new InvalidOperationException("合并后的公共键位无效：" + string.Join("；", vr.Errors.Select(e => e.Message).ToArray()));
         RecordUndo();
         foreach (var kv in updates) { Public.Bindings[kv.Key] = kv.Value; if (overwritePersonal) PersonalBindings.Remove(kv.Key); }
         Notify();

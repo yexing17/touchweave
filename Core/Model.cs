@@ -41,7 +41,9 @@ public class InputCode {
             if (key == Keys.Escape || key == Keys.F12 || key == Keys.LWin || key == Keys.RWin) {
                 error = "保留键不可映射：" + actual; return false;
             }
-            canonical = "keyboard:" + actual; return true;
+            if (key == Keys.Menu || key == Keys.LMenu || key == Keys.RMenu) canonical = "keyboard:Menu";
+            else canonical = "keyboard:" + actual;
+            return true;
         }
         if (kind == "mouse") {
             string[] allowed = { "Left", "Right", "Middle", "X1", "X2" };

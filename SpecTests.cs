@@ -37,7 +37,7 @@ class SpecTests {
 
     [STAThread] static void Main() {
         try {
-            T10(); T11(); T12(); T13(); T14(); T15(); T16(); T17(); T18(); LibraryRoundTrip();
+            T10(); T11(); T12(); T13(); T14(); T15(); T16(); T17(); T18(); T19(); T20(); T21(); LibraryRoundTrip();
             Console.WriteLine(count + " spec tests passed");
         } catch (Exception e) { Console.Error.WriteLine(e.ToString()); Environment.Exit(1); }
     }
@@ -369,6 +369,100 @@ class SpecTests {
         var promoted = leg.Profile.PromoteToNewProfile("legacy-promo", " Promotion ", null, null);
         Check(promoted.Public.Targets["drift.point"][0] > 0.83 && promoted.Public.Targets["drift.point"][0] < 0.84, "T18 迁移像素仅在另存时换算为公共归一化目标");
     }
+    static void T19() {
+        string c, e;
+        Check(InputCode.TryNormalize("keyboard:Menu", out c, out e) && c == "keyboard:Menu" && InputCode.Display(c) == "Alt", "T19 RUN-02 Alt 单键规范化与显示");
+        Check(InputCode.TryNormalize("keyboard:LMenu", out c, out e) && c == "keyboard:Menu", "T19 RUN-02 左 Alt 别名归一");
+        Check(InputCode.TryNormalize("keyboard:RMenu", out c, out e) && c == "keyboard:Menu", "T19 RUN-02 右 Alt 别名归一");
+        var two = new DesignProfile { Id = "alt-conflict", Revision = 1, Name = "Alt 冲突" };
+        two.Modules.Add(ModuleInstance.Contact("a", "A", true)); two.Modules.Add(ModuleInstance.Contact("b", "B", true));
+        two.Bindings["a.press"] = "keyboard:Menu"; two.Bindings["b.press"] = "keyboard:LMenu";
+        two.Targets["a.point"] = new[] { 0.2, 0.2 }; two.Targets["b.point"] = new[] { 0.7, 0.7 };
+        var cv = ProfileValidator.ForShare(two);
+        Check(!cv.IsValid && cv.Errors.Any(x => x.Code == "input-conflict"), "T19 RUN-02 Alt 左右别名按同一物理输入冲突");
+        var six = QweLocal(); var log = new List<TouchOutput>(); var built = RuntimeFactory.BuildOffline(six.EffectiveProfile(), delegate(TouchOutput o) { log.Add(o); });
+        Check(built.Success, "T19 经典 QWE 离线构建 " + built.ErrorText);
+        built.Session.Feed("keyboard:W", true); Check(built.Session.Owns("keyboard:W") && built.Session.HeldInputs.Contains("keyboard:W"), "T19 RUN-02 状态键 W 进入按住列表");
+        built.Session.Feed("keyboard:W", true); Check(built.Session.HeldInputs.Count(x => x == "keyboard:W") == 1 && !log.Any(o => o.InstanceId == "hold"), "T19 RUN-02 W 重复按下不重复记录且不发触摸");
+        built.Session.Feed("keyboard:W", false); Check(!built.Session.Owns("keyboard:W") && !built.Session.HeldInputs.Contains("keyboard:W"), "T19 RUN-02 W 松开清除状态");
+        var classic = new LocalProfile(SampleProfiles.Classic()); var cfg = new List<TouchOutput>(); var cb = RuntimeFactory.BuildOffline(classic.EffectiveProfile(), delegate(TouchOutput o) { cfg.Add(o); });
+        Check(cb.Success, "T19 RUN-01 八点经典模板离线构建 " + cb.ErrorText); var s = cb.Session;
+        Check(s.Feed("keyboard:Left", true) && s.Feed("keyboard:Q", true) && s.Feed("keyboard:Menu", true), "T19 RUN-01 方向、漂移、Alt 并发按下");
+        Check(s.Owns("keyboard:Left") && s.Owns("keyboard:Q") && s.Owns("keyboard:Menu"), "T19 RUN-01 三路输入归运行会话所有");
+        s.Feed("keyboard:LMenu", true); Check(cfg.Count(o => o.InstanceId == "skill" && o.Action == "Down") == 1, "T19 RUN-01 Alt 别名重复按下不重复落指");
+        s.Feed("keyboard:Left", false); // release an owned key while Alt is still held; router must not drop it
+        s.Feed("keyboard:Q", false); s.Feed("keyboard:Menu", false);
+        Check(!s.Owns("keyboard:Left") && !s.Owns("keyboard:Q") && !s.Owns("keyboard:Menu") && s.InUsePointers == 0, "T19 RUN-01 交错松开后所有触点归还");
+        Check(cfg.Count(o => o.Action == "Down") == 3 && cfg.Count(o => o.Action == "Up") == 3 && cfg.Count(o => o.InstanceId == "steer") == 2 && cfg.Count(o => o.InstanceId == "drift") == 2 && cfg.Count(o => o.InstanceId == "skill") == 2, "T19 RUN-01 每路只产生一对按下抬起");
+        cfg.Clear(); s.Feed("keyboard:R", true); s.Feed("keyboard:R", false); Check(cfg.Count(o => o.InstanceId == "reset") == 2, "T19 模板复位 R 可独立操作");
+        Check(s.Feed("keyboard:Left", true) && s.Feed("keyboard:Left", true) && s.InUsePointers == 1, "T19 RUN-01 重复按下被忽略");
+        s.ReleaseAll(); s.ReleaseAll(); Check(s.InUsePointers == 0 && !s.IsActive, "T19 RUN-04 ReleaseAll 重复停止幂等");
+    }
+
+    static void T20() {
+        var blank = new DesignProfile { Id = "blank-live", Revision = 1, Name = "空白" }; var blankLocal = new LocalProfile(blank);
+        var dev = DeviceForContext("validate-dev", 1920, 1080);
+        var br = RuntimeFactory.BuildLive(blankLocal, dev, new OutputCapabilities(), null);
+        Check(!br.Success && br.Errors.Any(x => x.Contains("至少需要一个启用的触摸模块")), "T20 RUN-03 空白方案不能真机启用");
+        var stateOnly = new DesignProfile { Id = "state-only", Revision = 1, Name = "仅状态" };
+        stateOnly.Modules.Add(ModuleInstance.State("hold", "持续按住", true)); stateOnly.Bindings["hold.press"] = "keyboard:W";
+        var sr = RuntimeFactory.BuildLive(new LocalProfile(stateOnly), dev, new OutputCapabilities(), null);
+        Check(!sr.Success && sr.Errors.Count > 0, "T20 RUN-03 仅状态键方案不能真机启用");
+        var reader = ReaderLocal(); ConfirmAll(reader, dev);
+        Check(RuntimeFactory.BuildLive(reader, dev, new OutputCapabilities(), null).Success, "T20 RUN-03 完整方案可启用");
+        reader.SetBinding("previous.press", "keyboard:Left"); // conflicts only after personal override?
+        reader.SetBinding("next.press", "keyboard:Left");
+        var conflict = RuntimeFactory.BuildLive(reader, dev, new OutputCapabilities(), null);
+        Check(!conflict.Success && conflict.Errors.Any(x => x.Contains("输入冲突")), "T20 RUN-03 个人绑定冲突阻止启用");
+        var overlap = ReaderLocal(); ConfirmAll(overlap, dev);
+        CalibrationManager.Recalibrate(overlap, dev, "previous.point", 300, 300); CalibrationManager.Recalibrate(overlap, dev, "next.point", 300, 300);
+        var ov = RuntimeFactory.BuildLive(overlap, dev, new OutputCapabilities(), null);
+        Check(ov.Success && ov.Warnings.Any(w => w.Contains("目标位置重合")), "T20 RUN-03 最终像素重合产生运行警告");
+        var portrait = DeviceForContext("portrait-dev", 1080, 1920); var pr = RuntimeFactory.BuildLive(ReaderLocal(), portrait, new OutputCapabilities(), null);
+        Check(!pr.Success && pr.Errors.Count > 0, "T20 RUN-03 方向或未确认标定阻止启用");
+        var quant = new LocalProfile(SampleProfiles.Classic()); var qdev = DeviceForFrame("qwe-dev", quant.Public.Frame); ConfirmAll(quant, qdev);
+        var qb = RuntimeFactory.BuildLive(quant, qdev, new OutputCapabilities(), null); Check(qb.Success, "T20 RUN-03 八目标经典模板通过启用前校验 " + qb.ErrorText);
+        var capsLow = new OutputCapabilities { MaxPointers = 1, Orientations = new[] { "landscape" } };
+        var cap = RuntimeFactory.BuildLive(quant, qdev, capsLow, null); Check(!cap.Success && cap.Errors.Any(x => x.Contains("并发触点") || x.Contains("最多需要")), "T20 RUN-03 容量不足阻止启用");
+    }
+
+    static void T21() {
+        var conflictRoot = ExampleObj(1); var conflictBindings = (Dictionary<string, object>)conflictRoot["bindings"];
+        conflictBindings["previous.press"] = "keyboard:Left"; conflictBindings["next.press"] = "keyboard:Left";
+        var conflictPkg = ShareFormat.Parse(JsonText.Serialize(conflictRoot));
+        var lib = new TouchWeaveLibrary(); var reader = ReaderLocal(); lib.Add(reader); string before = lib.Serialize();
+        var plan = ImportPlanner.Plan(lib, reader, conflictPkg);
+        Check(!plan.CanApply && plan.BlockingErrors.Count > 0 && lib.Serialize() == before, "T21 LIB-01 会造成公共键冲突的导入被阻止且不改变库");
+        var updates = new Dictionary<string, string> { { "next.press", "keyboard:Left" } };
+        Throws(delegate { reader.ApplyPublicBindings(updates, false); }, typeof(InvalidOperationException), "T21 LIB-01 公共键位合并拒绝无效候选");
+        Check(reader.Public.Bindings["next.press"] == "keyboard:Right", "T21 LIB-01 被拒绝合并保留原公共绑定");
+        string path = TempFile(); string backup = path + ".bak";
+        try {
+            var saveLib = new TouchWeaveLibrary(); var saveLocal = ReaderLocal(); saveLib.Add(saveLocal);
+            saveLib.Save(path); saveLocal.SetLabel("previous", "第二版"); saveLib.Save(path);
+            Check(File.Exists(backup), "T21 LIB-02 再次保存保留上一份本机库备份");
+            var oldBackup = TouchWeaveLibrary.Load(backup); Check(oldBackup.Profiles.Count == 1 && oldBackup.Profiles[0].EffectiveModule("previous").Label == "上一页", "T21 LIB-02 备份保留上一版内容");
+            var current = TouchWeaveLibrary.Load(path); Check(current.Profiles[0].EffectiveModule("previous").Label == "第二版", "T21 LIB-01 成功保存的库可重新加载");
+            // A bad candidate is rejected before touching the destination or backup.
+            var bad = new TouchWeaveLibrary(); var badLocal = ReaderLocal(); bad.Add(badLocal); badLocal.Public.Bindings["next.press"] = "keyboard:Left";
+            byte[] originalBytes = File.ReadAllBytes(path); byte[] backupBytes = File.ReadAllBytes(backup);
+            Throws(delegate { bad.Save(path); }, typeof(FormatException), "T21 LIB-01 保存前自检拒绝不可重载的库");
+            Check(File.ReadAllBytes(path).SequenceEqual(originalBytes) && File.ReadAllBytes(backup).SequenceEqual(backupBytes), "T21 LIB-01 自检失败不覆盖原文件或备份");
+            File.WriteAllText(path, "broken-library", new System.Text.UTF8Encoding(false));
+            Throws(delegate { TouchWeaveLibrary.Load(path); }, typeof(FormatException), "T21 LIB-02 损坏本机库拒绝加载");
+            var restored = TouchWeaveLibrary.RestoreBackup(path);
+            Check(restored.Profiles.Count == 1 && restored.Profiles[0].EffectiveModule("previous").Label == "上一页", "T21 LIB-02 从备份恢复旧库");
+            Check(TouchWeaveLibrary.Load(path).Profiles[0].EffectiveModule("previous").Label == "上一页" && File.Exists(backup), "T21 LIB-02 恢复写回有效主文件并保留备份");
+            SaveReloadable(path);
+        } finally {
+            foreach (string f in new[] { path, backup }) { try { if (File.Exists(f)) File.Delete(f); } catch { } }
+        }
+    }
+    static void SaveReloadable(string path) {
+        var lib = TouchWeaveLibrary.Load(path); lib.Save(path);
+        Check(TouchWeaveLibrary.Load(path).Profiles.Count == lib.Profiles.Count, "T21 LIB-01 恢复后的库可再次保存和重载");
+    }
+
     static void LibraryRoundTrip() {
         var lib = new TouchWeaveLibrary(); var local = ReaderLocal(); lib.Add(local); var dev = DeviceForContext("rt-device", 1920, 1080); local.SetBinding("previous.press", "keyboard:Z"); local.SetLabel("next", "本地名称"); ConfirmAll(local, dev);
         local.SetPublicTarget("next.point", 0.85, 0.5); var ev = CalibrationManager.Evaluate(local, dev); Check(!ev.Targets.First(t => t.Port == "next.point").Resolved, "库保存前记录失效状态");

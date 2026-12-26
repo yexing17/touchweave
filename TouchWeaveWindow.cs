@@ -40,8 +40,10 @@ class TouchWeaveWindow : Form, IMessageFilter {
     LocalProfile current;
     string selectedModuleId, capturePort;
     bool loading, busy, closing, compact;
+    bool loadFailed, unsaved;
+    string saveError;
     Rectangle normalBounds; Size normalMinimumSize;
-    int generation;
+    int generation, runRequest;
     Task finishing = Task.FromResult(0);
     RuntimeSession runningSession;
     Mask channel;
@@ -85,7 +87,7 @@ class TouchWeaveWindow : Form, IMessageFilter {
     Label calSelectedLabel;
 
     // run bar
-    Button btnOffline, btnLive, btnStop, btnUndo;
+    Button btnOffline, btnLive, btnStop, btnUndo, btnRecover;
     Label heldLabel, statusLabel;
     TextBox logBox;
 
@@ -110,11 +112,18 @@ class TouchWeaveWindow : Form, IMessageFilter {
             current = library.Profiles[0];
             Note(prepareMask == null ? "就绪。可离线预览，或先连接 Mask 和手机（USB 或无线调试）。" : "单文件版已就绪。插入手机后点「刷新设备」自动启动投屏服务，或直接离线预览。");
         } catch (Exception ex) {
+            loadFailed = true;
             library = new TouchWeaveLibrary(); library.CreateBlank(); current = library.Profiles[0];
-            Note("本地库读取失败，已打开空白库：" + ex.Message);
+            Note("本地库读取失败，原文件已保护；" + (File.Exists(libraryPath + ".bak") ? "可点击「恢复备份」。" : "没有可用备份。") + " 原因：" + ex.Message);
         }
+        if (btnRecover != null) btnRecover.Visible = loadFailed;
         RefreshAll(); Arrange(); Resize += delegate { Arrange(); };
-        Deactivate += delegate { capturePort = null; if (runningSession != null && !busy && !closing) StopRun("窗口失焦，已停止键位"); };
+        Deactivate += delegate {
+            capturePort = null;
+            if (closing) return;
+            if (runningSession != null && !busy) StopRun("窗口失焦，已停止键位");
+            else if (busy) { runRequest++; Note("窗口失焦，正在取消启用。"); }
+        };
         FormClosing += OnClosing;
     }
     public TouchWeaveLibrary Library { get { return library; } }
@@ -134,10 +143,10 @@ class TouchWeaveWindow : Form, IMessageFilter {
     void BuildTop() {
         topPanel = AddControl(new Panel(), this, "topPanel", 0, 0, ClientSize.Width, 100); topPanel.BackColor = Color.FromArgb(236, 242, 238);
         Lbl(topPanel, "方案", 10, 9, 36);
-        profileList = AddControl(new ComboBox(), topPanel, "profileList", 50, 5, 190, 28); profileList.DropDownStyle = ComboBoxStyle.DropDownList; profileList.SelectedIndexChanged += delegate { if (!loading && profileList.SelectedItem != null) { current = ((ProfileChoice)profileList.SelectedItem).Profile; selectedModuleId = null; capturePort = null; RefreshAll(); } };
-        Btn(topPanel, "新建", "btnNew", 246, 3, 56, 30, delegate { if (runningSession != null) return; var lp = library.CreateBlank(); Persist(); RefreshAll(); SelectProfile(lp); Note("已新建空白方案，添加模块后请手动启用。"); });
+        profileList = AddControl(new ComboBox(), topPanel, "profileList", 50, 5, 190, 28); profileList.DropDownStyle = ComboBoxStyle.DropDownList; profileList.SelectedIndexChanged += delegate { if (!loading && profileList.SelectedItem != null) { if (busy) runRequest++; current = ((ProfileChoice)profileList.SelectedItem).Profile; selectedModuleId = null; capturePort = null; RefreshAll(); } };
+        Btn(topPanel, "新建", "btnNew", 246, 3, 56, 30, delegate { if (runningSession != null) return; var lp = library.CreateBlank(); bool saved = Persist(); RefreshAll(); SelectProfile(lp); if (saved) Note("已新建空白方案，添加模块后请手动启用。"); });
         Btn(topPanel, "另存个人方案", "btnPromote", 308, 3, 112, 30, PromoteCurrent);
-        btnUndo = Btn(topPanel, "撤销", "btnUndo", 426, 3, 54, 30, delegate { if (runningSession != null) return; if (current != null && current.Undo()) { Persist(); RefreshAll(); Note("已撤销上一步。"); } else Note("没有可撤销的操作。"); });
+        btnUndo = Btn(topPanel, "撤销", "btnUndo", 426, 3, 54, 30, delegate { if (runningSession != null) return; if (current != null && current.Undo()) { bool saved = Persist(); RefreshAll(); if (saved) Note("已撤销上一步。"); } else Note("没有可撤销的操作。"); });
         Btn(topPanel, "保存", "btnSave", 486, 3, 58, 30, delegate { if (Persist()) Note("本地库已保存。"); });
         Btn(topPanel, "导入分享包", "btnImport", 550, 3, 98, 30, ImportPackage);
         Btn(topPanel, "导出方案", "btnExportProfile", 654, 3, 78, 30, delegate { ExportPackage("profile"); });
@@ -145,6 +154,7 @@ class TouchWeaveWindow : Form, IMessageFilter {
         Btn(topPanel, "导出布局", "btnExportLayout", 818, 3, 78, 30, delegate { ExportPackage("layout"); });
         Btn(topPanel, "导出模块", "btnExportModule", 900, 3, 78, 30, delegate { ExportPackage("module"); });
         Btn(topPanel, "迁移旧配置", "btnLegacy", 982, 3, 98, 30, ImportLegacy);
+        btnRecover = Btn(topPanel, "恢复备份", "btnRecover", 1082, 3, 72, 30, RecoverLibrary); btnRecover.Visible = false;
 
         Lbl(topPanel, "ADB 连接地址", 10, 42, 88);
         addressBox = AddControl(new ComboBox(), topPanel, "addressBox", 100, 37, 205, 28); addressBox.DropDownStyle = ComboBoxStyle.DropDown; addressBox.SelectedIndexChanged += delegate { if (!loading && addressBox.SelectedIndex >= 0) { existingCheck.Checked = true; Note("已选择列表中的设备，将沿用已有 ADB 连接。"); } };
@@ -195,14 +205,14 @@ class TouchWeaveWindow : Form, IMessageFilter {
             bindPortLabel[i] = Lbl(pageEdit, "", rx, y + 4, 64);
             bindBtn[i] = Btn(pageEdit, "点击绑定", "bindBtn" + i, rx + 67, y, 195, 27, delegate { });
             bindClear[i] = Btn(pageEdit, "清除", "bindClear" + i, rx + 266, y, 55, 27, delegate { });
-            int idx = i; bindBtn[idx].Click += delegate { string port = bindBtn[idx].Tag as string; if (port == null || runningSession != null) return; capturePort = port; Note("请按新键或鼠标按钮绑定 " + port + "；Esc 取消。"); }; bindClear[idx].Click += delegate { string port = bindClear[idx].Tag as string; if (port == null || runningSession != null) return; try { current.SetBinding(port, null); Persist(); RefreshAll(); Note("已清除本地绑定覆盖 " + port); } catch (Exception ex) { Note(ex.Message); } };
+            int idx = i; bindBtn[idx].Click += delegate { string port = bindBtn[idx].Tag as string; if (port == null || runningSession != null) return; capturePort = port; Note("请按新键或鼠标按钮绑定 " + port + "；Esc 取消。"); }; bindClear[idx].Click += delegate { string port = bindClear[idx].Tag as string; if (port == null || runningSession != null) return; try { current.SetBinding(port, null); bool saved = Persist(); RefreshAll(); if (saved) Note("已清除本地绑定覆盖 " + port); } catch (Exception ex) { Note(ex.Message); } };
         }
         Lbl(pageEdit, "公共目标位置（归一化 0–1，随分享布局导出；本机标定不导出）", rx, 210, 590);
         for (int i = 0; i < 2; i++) {
             int y = 236 + i * 34;
             targetPortLabel[i] = Lbl(pageEdit, "", rx, y + 4, 64);
             targetU[i] = Num(pageEdit, "targetU" + i, rx + 67, y, 72, 1, 6, 0.01m); targetV[i] = Num(pageEdit, "targetV" + i, rx + 146, y, 72, 1, 6, 0.01m);
-            targetApply[i] = Btn(pageEdit, "应用公共目标", "targetApply" + i, rx + 223, y, 112, 27, delegate { }); int idx = i; targetApply[idx].Click += delegate { string port = targetApply[idx].Tag as string; if (port == null || current == null || runningSession != null) return; try { current.SetPublicTarget(port, (double)targetU[idx].Value, (double)targetV[idx].Value); Persist(); RefreshAll(); Note("已更新公共目标 " + port + "，相关本机校准已失效。"); } catch (Exception ex) { Note(ex.Message); } };
+            targetApply[i] = Btn(pageEdit, "应用公共目标", "targetApply" + i, rx + 223, y, 112, 27, delegate { }); int idx = i; targetApply[idx].Click += delegate { string port = targetApply[idx].Tag as string; if (port == null || current == null || runningSession != null) return; try { current.SetPublicTarget(port, (double)targetU[idx].Value, (double)targetV[idx].Value); bool saved = Persist(); RefreshAll(); if (saved) Note("已更新公共目标 " + port + "，相关本机校准已失效。"); } catch (Exception ex) { Note(ex.Message); } };
         }
         Lbl(pageEdit, "本机校准状态（确认与重标在「截图与标定」页操作）", rx, 316, 560);
         calInfoEdit = AddControl(new TextBox(), pageEdit, "calInfoEdit", rx, 342, 758, 170); calInfoEdit.Multiline = true; calInfoEdit.ReadOnly = true; calInfoEdit.ScrollBars = ScrollBars.Vertical; calInfoEdit.BackColor = Color.FromArgb(248, 250, 247);
@@ -257,8 +267,28 @@ class TouchWeaveWindow : Form, IMessageFilter {
         logBox.SelectionStart = logBox.Text.Length; logBox.ScrollToCaret();
     }
     bool Persist() {
-        try { library.Save(libraryPath); return true; }
-        catch (Exception ex) { Note("本地库保存失败：" + ex.Message); return false; }
+        if (busy) runRequest++;
+        if (loadFailed) {
+            SetUnsaved(true);
+            Note("本地库读取失败，原文件受保护；请先点击「恢复备份」。当前修改尚未写入。");
+            return false;
+        }
+        try { library.Save(libraryPath); SetUnsaved(false); saveError = null; return true; }
+        catch (Exception ex) {
+            saveError = ex.Message;
+            SetUnsaved(true);
+            Note("本地库保存失败，修改尚未写入：" + ex.Message + "；请重试「保存」。");
+            return false;
+        }
+    }
+    void SetUnsaved(bool value) { unsaved = value; Text = "TouchWeave · 通用输入映射" + (unsaved ? " · 未保存" : ""); }
+    void RecoverLibrary() {
+        if (!loadFailed) return;
+        try {
+            library = TouchWeaveLibrary.RestoreBackup(libraryPath); if (library.Profiles.Count == 0) library.CreateBlank();
+            current = library.Profiles[0]; loadFailed = false; SetUnsaved(false); saveError = null; btnRecover.Visible = false;
+            RefreshAll(); SelectProfile(current); Note("已从备份恢复本地库，原备份文件保留。");
+        } catch (Exception ex) { Note("恢复备份失败：" + ex.Message); }
     }
     void LoadConnection() {
         try {
@@ -346,12 +376,12 @@ class TouchWeaveWindow : Form, IMessageFilter {
         if (runningSession != null) return;
         DesignProfile sample = sampleCombo.SelectedIndex == 0 ? SampleProfiles.Reader() : SampleProfiles.Classic();
         if (library.FindByPublicId(sample.Id).Count > 0) { Note("库中已有 " + sample.Id + "；可新建空白方案或导入副本。"); return; }
-        var lp = new LocalProfile(sample); lp.LocalId = library.NewLocalId(sample.Id); lp.Public.Id = sample.Id; library.Add(lp); Persist(); RefreshAll(); SelectProfile(lp); Note("已加入示例方案 " + sample.Name + "。");
+        var lp = new LocalProfile(sample); lp.LocalId = library.NewLocalId(sample.Id); lp.Public.Id = sample.Id; library.Add(lp); bool saved = Persist(); RefreshAll(); SelectProfile(lp); if (saved) Note("已加入示例方案 " + sample.Name + "。");
     }
     void PromoteCurrent() {
         if (runningSession != null || current == null) return;
         string id = library.NewPublicId(current.Public.Id + "-personal"); string name = current.Public.Name + " 个人"; if (name.Length > 100) name = name.Substring(0, 100);
-        try { LocalProfile lp = current.PromoteToNewProfile(id, name, current.Public.Author, current.Public.License); library.Add(lp); Persist(); RefreshAll(); SelectProfile(lp); Note("已将本地有效配置另存为新方案 " + id + "（不含校准与连接信息）。"); }
+        try { LocalProfile lp = current.PromoteToNewProfile(id, name, current.Public.Author, current.Public.License); library.Add(lp); bool saved = Persist(); RefreshAll(); SelectProfile(lp); if (saved) Note("已将本地有效配置另存为新方案 " + id + "（不含校准与连接信息）。"); }
         catch (Exception ex) { Note(ex.Message); }
     }
     void ImportPackage() {
@@ -395,7 +425,7 @@ class TouchWeaveWindow : Form, IMessageFilter {
                 string id = library.NewPublicId("legacy-qqspeed"); LegacyMigrationResult m = LegacyMigrator.MigrateFile(dlg.FileName, id);
                 if (!PreviewDialog.Ask(this, "旧配置迁移预览", m.Summary(), true)) { Note("已取消迁移。"); return; }
                 library.Add(m.Profile); addressBox.Text = m.Connection.Address; maskPort.Value = m.Connection.Port; existingCheck.Checked = m.Connection.Existing; SaveConnection();
-                Persist(); RefreshAll(); SelectProfile(m.Profile); Note("迁移完成：旧像素坐标仅作为本地标定草稿，请逐项确认或补标。");
+                bool saved = Persist(); RefreshAll(); SelectProfile(m.Profile); if (saved) Note("迁移完成：旧像素坐标仅作为本地标定草稿，请逐项确认或补标。");
             } catch (Exception ex) { Note(ex.Message); }
         }
     }
@@ -468,7 +498,7 @@ class TouchWeaveWindow : Form, IMessageFilter {
     void ApplyModuleLabel() {
         if (loading || selectedModuleId == null || current == null) return;
         string id = selectedModuleId, val = moduleLabel.Text; ModuleInstance eff = current.EffectiveModule(id); if (eff == null || eff.Label == val) return;
-        try { current.SetLabel(id, val); Persist(); RefreshAll(); Note("已更新本地显示名（仅个人方案，不覆盖公共基线）。"); }
+        try { current.SetLabel(id, val); bool saved = Persist(); RefreshAll(); if (saved) Note("已更新本地显示名（仅个人方案，不覆盖公共基线）。"); }
         catch (Exception ex) { Note(ex.Message); RefreshAll(); }
     }
     void AddModule() {
@@ -476,20 +506,20 @@ class TouchWeaveWindow : Form, IMessageFilter {
         string type = (string)addTypeCombo.SelectedItem; var ids = new HashSet<string>(current.Public.Modules.Select(mod => mod.Id), StringComparer.Ordinal);
         string baseId = type == ModuleTypes.Contact ? "button" : type == ModuleTypes.State ? "state" : "pair"; string id = LocalProfile.UniqueId(baseId, ids);
         ModuleInstance m = type == ModuleTypes.Contact ? ModuleInstance.Contact(id, "触摸按键", false) : type == ModuleTypes.State ? ModuleInstance.State(id, "按键状态", false) : ModuleInstance.Pair(id, "双向控制", "modified", false);
-        try { current.AddModule(m); selectedModuleId = id; Persist(); RefreshAll(); Note("已添加停用模块 " + id + "，请配置绑定和目标后再启用。"); } catch (Exception ex) { Note(ex.Message); }
+        try { current.AddModule(m); selectedModuleId = id; bool saved = Persist(); RefreshAll(); if (saved) Note("已添加停用模块 " + id + "，请配置绑定和目标后再启用。"); } catch (Exception ex) { Note(ex.Message); }
     }
     void ReplaceModule() {
         if (runningSession != null || current == null) return; string id = SelectedModuleId(); if (id == null) return;
         string type = (string)addTypeCombo.SelectedItem; Dictionary<string, object> p = new Dictionary<string, object>(StringComparer.Ordinal); if (type == ModuleTypes.AxisPair) p["mode"] = "modified";
-        try { current.ReplaceModule(id, type, p); Persist(); RefreshAll(); Note("已替换模块类型，端口不兼容的绑定/目标已清除，模块默认停用。"); } catch (Exception ex) { Note(ex.Message); }
+        try { current.ReplaceModule(id, type, p); bool saved = Persist(); RefreshAll(); if (saved) Note("已替换模块类型，端口不兼容的绑定/目标已清除，模块默认停用。"); } catch (Exception ex) { Note(ex.Message); }
     }
     void CopyModule() {
         if (runningSession != null || current == null) return; string id = SelectedModuleId(); if (id == null) return;
-        try { string copy = current.CopyModule(id); selectedModuleId = copy; Persist(); RefreshAll(); Note("已复制为 " + copy + "（默认停用、无键位、保留目标建议）。"); } catch (Exception ex) { Note(ex.Message); }
+        try { string copy = current.CopyModule(id); selectedModuleId = copy; bool saved = Persist(); RefreshAll(); if (saved) Note("已复制为 " + copy + "（默认停用、无键位、保留目标建议）。"); } catch (Exception ex) { Note(ex.Message); }
     }
     void DeleteModule() {
         if (runningSession != null || current == null) return; string id = SelectedModuleId(); if (id == null) return;
-        try { DeleteImpact impact = current.DescribeDelete(id); current.DeleteModule(id); selectedModuleId = null; Persist(); RefreshAll(); Note("已删除 " + id + "（移除 " + impact.Bindings.Count + " 个绑定、" + impact.Targets.Count + " 个目标；可撤销）。"); } catch (Exception ex) { Note(ex.Message); }
+        try { DeleteImpact impact = current.DescribeDelete(id); current.DeleteModule(id); selectedModuleId = null; bool saved = Persist(); RefreshAll(); if (saved) Note("已删除 " + id + "（移除 " + impact.Bindings.Count + " 个绑定、" + impact.Targets.Count + " 个目标；可撤销）。"); } catch (Exception ex) { Note(ex.Message); }
     }
     void RefreshCalTargets() {
         loading = true;
@@ -524,12 +554,12 @@ class TouchWeaveWindow : Form, IMessageFilter {
     void ConfirmCalibration() {
         if (current == null || deviceContext == null) { Note("请先读取截图并确认有效内容区域。"); return; }
         string port = CalPort(); if (port == null) return;
-        try { CalibrationManager.Confirm(current, deviceContext, port); Persist(); RefreshAll(); Note("已确认 " + port + " 的本机位置。"); }
+        try { CalibrationManager.Confirm(current, deviceContext, port); bool saved = Persist(); RefreshAll(); if (saved) Note("已确认 " + port + " 的本机位置。"); }
         catch (Exception ex) { Note(ex.Message); RefreshAll(); }
     }
     void ClearCalibration() {
         if (current == null || deviceContext == null) return; string port = CalPort(); if (port == null) return;
-        try { CalibrationManager.ClearTarget(current, deviceContext, port); Persist(); RefreshAll(); Note("已清除 " + port + " 的本机标定。"); } catch (Exception ex) { Note(ex.Message); }
+        try { CalibrationManager.ClearTarget(current, deviceContext, port); bool saved = Persist(); RefreshAll(); if (saved) Note("已清除 " + port + " 的本机标定。"); } catch (Exception ex) { Note(ex.Message); }
     }
     RectangleF PreviewImageRect() {
         if (screenshotBitmap == null || preview == null) return RectangleF.Empty;
@@ -561,7 +591,7 @@ class TouchWeaveWindow : Form, IMessageFilter {
         RectangleF dest = PreviewImageRect(); if (!dest.Contains(e.Location)) return;
         int ix = (int)((e.X - dest.X) / dest.Width * screenshotBitmap.Width), iy = (int)((e.Y - dest.Y) / dest.Height * screenshotBitmap.Height);
         if (ix < 0 || iy < 0 || ix >= screenshotBitmap.Width || iy >= screenshotBitmap.Height) return;
-        try { CalibrationManager.Recalibrate(current, deviceContext, port, ix, iy); Persist(); RefreshAll(); Note("已重新标定 " + port + " → (" + ix + ", " + iy + ")"); }
+        try { CalibrationManager.Recalibrate(current, deviceContext, port, ix, iy); bool saved = Persist(); RefreshAll(); if (saved) Note("已重新标定 " + port + " → (" + ix + ", " + iy + ")"); }
         catch (Exception ex) { Note(ex.Message); }
     }
 
@@ -583,7 +613,9 @@ class TouchWeaveWindow : Form, IMessageFilter {
     }
     async void StartRun(bool live) {
         if (runningSession != null || busy || closing || current == null) return;
+        int token = ++runRequest;
         busy = true; capturePort = null;
+        Mask pending = null;
         try {
             var caps = new OutputCapabilities { MaxPointers = 10, Orientations = new[] { "landscape" } };
             if (!live) {
@@ -596,23 +628,43 @@ class TouchWeaveWindow : Form, IMessageFilter {
                 if (deviceContext.DeviceKey != addr) throw new Exception("连接地址与截图时不一致，请重新读取截图并确认标定。");
                 var check = RuntimeFactory.BuildLive(current, deviceContext, caps, null);
                 if (!check.Success) throw new Exception(check.ErrorText);
-                var m = new Mask((int)maskPort.Value);
-                try { await m.Open(addr, deviceContext.Width, deviceContext.Height); }
-                catch { m.Dispose(); throw; }
+                LocalProfile frozenLocal = current;
+                DesignProfile frozenProfile = current.EffectiveProfile();
+                DeviceContext frozenDevice = deviceContext;
+                string frozenKey = deviceKey;
+                int frozenPort = (int)maskPort.Value;
+                CalibrationEvaluation frozenEval = CalibrationManager.Evaluate(frozenLocal, frozenDevice);
+                var frozenPoints = new Dictionary<string, int[]>(StringComparer.Ordinal);
+                foreach (var kv in frozenEval.Points) frozenPoints[kv.Key] = new[] { kv.Value[0], kv.Value[1] };
+                try { if (finishing != null) await finishing; } catch { }
+                if (token != runRequest || closing || IsDisposed) { if (!IsDisposed && !closing) Note("已取消启用。"); return; }
+                pending = new Mask(frozenPort);
+                try { await pending.Open(addr, frozenDevice.Width, frozenDevice.Height); }
+                catch { pending.Dispose(); pending = null; throw; }
+                if (token != runRequest || closing || IsDisposed || current != frozenLocal || deviceContext != frozenDevice || deviceKey != frozenKey || addressBox.Text.Trim() != addr || (int)maskPort.Value != frozenPort) {
+                    pending.Dispose(); pending = null; if (!IsDisposed && !closing) Note("已取消启用，手机触点未激活。"); return;
+                }
                 int g = ++generation;
-                var built = RuntimeFactory.BuildLive(current, deviceContext, caps, delegate(TouchOutput o) { if (channel != null) channel.Send(ToTouch(o)); AppendOutput(o); });
-                if (!built.Success) { m.Dispose(); throw new Exception(built.ErrorText); }
-                channel = m; channel.Lost = delegate(string msg) { if (!IsDisposed && !closing) BeginInvoke(new Action(delegate { if (g == generation) StopRun(msg); })); };
+                var built = RuntimeFactory.Build(frozenProfile, frozenPoints, frozenDevice.Width, frozenDevice.Height, caps, delegate(TouchOutput o) { if (channel != null) channel.Send(ToTouch(o)); AppendOutput(o); });
+                if (!built.Success) { pending.Dispose(); pending = null; throw new Exception(built.ErrorText); }
+                channel = pending; pending = null;
+                channel.Lost = delegate(string msg) { if (!IsDisposed && !closing) BeginInvoke(new Action(delegate { if (g == generation) StopRun(msg); })); };
                 channel.Rotated = delegate { if (g == generation) StopRun("画面尺寸变化，已尝试释放触点，请重新检查标定"); };
                 runningSession = built.Session; Compact(true); btnStop.Enabled = true; heldLabel.Text = "";
-                var watching = channel.Watch(); Note("已启用真机：保持本窗口焦点，F12 / Esc 停止。失焦、断线或旋转会停止发送。");
+                var watching = channel.Watch(); Note("已启用真机：保持本窗口焦点，F12 / Esc 停止。失焦、断线或旋转会停止发送。" + (built.Warnings.Count > 0 ? " 提示：" + string.Join("；", built.Warnings.ToArray()) : ""));
             }
             btnStop.Focus();
-        } catch (Exception ex) { if (channel != null) { channel.Dispose(); channel = null; } runningSession = null; Compact(false); btnStop.Enabled = false; Note(ex.Message); }
+        } catch (Exception ex) {
+            if (pending != null) { pending.Dispose(); pending = null; }
+            if (token == runRequest && !closing) {
+                if (channel != null) { channel.Dispose(); channel = null; }
+                runningSession = null; Compact(false); btnStop.Enabled = false; Note(ex.Message);
+            }
+        }
         finally { busy = false; }
     }
     void StopRun(string msg) {
-        generation++; capturePort = null;
+        generation++; runRequest++; capturePort = null;
         var s = runningSession; runningSession = null;
         if (s != null) s.ReleaseAll();
         if (channel != null) { try { finishing = channel.Finish(); } catch { } channel = null; }
@@ -622,7 +674,7 @@ class TouchWeaveWindow : Form, IMessageFilter {
     }
     async void OnClosing(object sender, FormClosingEventArgs e) {
         if (closing) return;
-        e.Cancel = true; closing = true; capturePort = null; StopRun("正在关闭"); try { await finishing; } catch { } Close();
+        e.Cancel = true; closing = true; capturePort = null; runRequest++; StopRun("正在关闭"); try { await finishing; } catch { } Close();
     }
     protected override void OnResize(EventArgs e) { base.OnResize(e); Arrange(); }
     protected override void OnFormClosed(FormClosedEventArgs e) { if (screenshotBitmap != null) { screenshotBitmap.Dispose(); screenshotBitmap = null; } base.OnFormClosed(e); }
@@ -646,7 +698,7 @@ class TouchWeaveWindow : Form, IMessageFilter {
     void CaptureInput(string raw) {
         string canonical, err; if (!InputCode.TryNormalize(raw, out canonical, out err)) { Note("不可绑定：" + err); capturePort = null; RefreshDetails(); return; }
         string port = capturePort; capturePort = null;
-        try { current.SetBinding(port, canonical); Persist(); RefreshAll(); Note("已更新本地绑定 " + port + " → " + canonical + "；如与公共基线相同则自动清除个人覆盖。"); }
+        try { current.SetBinding(port, canonical); bool saved = Persist(); RefreshAll(); if (saved) Note("已更新本地绑定 " + port + " → " + canonical + "；如与公共基线相同则自动清除个人覆盖。"); }
         catch (Exception ex) { Note(ex.Message); RefreshDetails(); }
     }
     public bool PreFilterMessage(ref Message m) {
@@ -669,25 +721,30 @@ class TouchWeaveWindow : Form, IMessageFilter {
             }
             return false;
         }
+        if (busy && runningSession == null && kd) {
+            Keys pendingKey = altKey ? Keys.Menu : reported;
+            if (pendingKey == Keys.F12 || pendingKey == Keys.Escape) { runRequest++; Note("已取消启用。"); return true; }
+        }
         if (runningSession != null) {
-            if (kd) {
-                if (sysKd && !altKey) return false;
-                Keys k = altKey ? Keys.Menu : reported;
-                if (k == Keys.F12 || k == Keys.Escape) { StopRun("已停止键位"); return true; }
-                if ((m.LParam.ToInt64() & (1L << 30)) != 0) return true;
-            }
             if (kd || ku) {
-                if (sysKu && !altKey) return false;
-                Keys k = altKey ? Keys.Menu : reported;
-                if (k != Keys.Menu && (Control.ModifierKeys & Keys.Alt) != 0) return false;
+                Keys key = altKey ? Keys.Menu : reported;
+                if (kd && (key == Keys.F12 || key == Keys.Escape)) { StopRun("已停止键位"); return true; }
                 string canonical;
-                if (InputCode.TryNormalize("keyboard:" + k.ToString(), out canonical)) { runningSession.Feed(canonical, kd); UpdateHeld(); return true; }
+                if (!InputCode.TryNormalize("keyboard:" + key.ToString(), out canonical)) return false;
+                // A held key surviving a stop must be released and pressed again before takeover.
+                if (kd && (m.LParam.ToInt64() & (1L << 30)) != 0 && !runningSession.Owns(canonical)) return true;
+                if (runningSession.Feed(canonical, kd)) { UpdateHeld(); return true; }
                 return false;
             }
             if (md || mu) {
                 string mn = MouseName(msg, m.WParam, md); if (mn == null) return false;
+                // Release first: the pointer may have moved over a button or outside the capture surface.
+                if (mu) {
+                    if (!runningSession.Owns(mn)) return false;
+                    runningSession.Feed(mn, false); UpdateHeld(); return true;
+                }
                 if (!IsInputSurface(m.HWnd)) return false;
-                runningSession.Feed(mn, md); UpdateHeld(); return true;
+                runningSession.Feed(mn, true); UpdateHeld(); return true;
             }
         }
         return false;

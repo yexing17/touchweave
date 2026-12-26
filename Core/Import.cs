@@ -226,19 +226,29 @@ public static class ImportPlanner {
         plan.TargetLocalId = target.LocalId;
         if (!ResolveRequires(pkg.Requires, target, options.Redirects, plan)) return;
         var candidate = target.EffectiveProfile();
+        var publicCandidate = target.Public.Clone();
         foreach (var kv in pkg.Bindings) {
             string reqId, port; PortRef.Split(kv.Key, out reqId, out port); string dest = plan.Mapping[reqId]; string targetKey = PortRef.Make(dest, port);
             ModuleInstance baseMod = target.Public.FindModule(dest);
             if (!ModuleTypes.PortValid(baseMod, port, true)) { plan.BlockingErrors.Add("目标模块 " + dest + " 的当前模式不接受端口 " + port); continue; }
             plan.MappedBindings[targetKey] = kv.Value;
+            publicCandidate.Bindings[targetKey] = kv.Value;
             bool personal = target.PersonalBindings.ContainsKey(targetKey);
             if (personal && !options.OverwritePersonalBindings) plan.MaskedByPersonal.Add(targetKey);
             if (!personal || options.OverwritePersonalBindings) candidate.Bindings[targetKey] = kv.Value;
             plan.Summary.Add("公共绑定 " + targetKey + " ← " + kv.Value);
         }
         if (plan.BlockingErrors.Count == 0) {
+            ValidationResult publicVr = ProfileValidator.Validate(publicCandidate, null, null, false, false);
+            foreach (var e in publicVr.Errors) {
+                if (!plan.Conflicts.Contains(e.Message)) plan.Conflicts.Add(e.Message);
+                if (!plan.BlockingErrors.Contains(e.Message)) plan.BlockingErrors.Add("公共键位合并后无效：" + e.Message);
+            }
             ValidationResult vr = ProfileValidator.Validate(candidate, null, null, false, false);
-            foreach (var e in vr.Errors) if (e.Code == "input-conflict" || e.Code == "binding-port" || e.Code == "modifier-mode" || e.Code == "input") plan.Conflicts.Add(e.Message);
+            foreach (var e in vr.Errors) if (e.Code == "input-conflict" || e.Code == "binding-port" || e.Code == "modifier-mode" || e.Code == "input") {
+                if (!plan.Conflicts.Contains(e.Message)) plan.Conflicts.Add(e.Message);
+                if (!publicVr.Errors.Any(x => x.Message == e.Message) && !plan.BlockingErrors.Contains(e.Message)) plan.BlockingErrors.Add("合并后的有效键位无效：" + e.Message);
+            }
         }
         if (plan.MaskedByPersonal.Count > 0) plan.Warnings.Add("个人改键会遮盖以上公共绑定；本次未覆盖个人修改");
         foreach (var k in options.Redirects.Keys) if (!pkg.Requires.ContainsKey(k)) plan.Warnings.Add("忽略未使用的重定向 " + k);
