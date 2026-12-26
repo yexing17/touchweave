@@ -2922,6 +2922,7 @@ dependencies = [
  "egui-wgpu",
  "libloading",
  "sha2",
+ "winit",
 ]
 
 [[package]]

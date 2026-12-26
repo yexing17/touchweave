@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>TouchWeave · M0.1 独立触摸测试页</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    overscroll-behavior: none;
+    -webkit-user-select: none;
+    user-select: none;
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: #f4f6fa;
+    color: #18263d;
+  }
+  @media (prefers-color-scheme: dark) {
+    html, body { background: #121820; color: #e8eef7; }
+    #bar, #hud, #exportDialog { background: rgba(23, 32, 44, .92); border-color: #3a4d65; }
+    #pad { background: #17212c; }
+    button { background: #243448; color: #e8eef7; border-color: #3a4d65; }
+    .row { border-color: #263445; }
+    #exportText { background: #101820; color: #e8eef7; border-color: #3a4d65; }
+  }
+  #pad {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    border: 0;
+    border-radius: 0;
+    background: #fff;
+    touch-action: none;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 64px 18px 26vh;
+    font-size: 17px;
+    font-weight: 600;
+    color: #64748b;
+  }
+  #pad small {
+    display: block;
+    margin-top: 8px;
+    font-size: 12px;
+    font-weight: 400;
+    opacity: .8;
+  }
+  #pad .intro { pointer-events: none; }
+  #bar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    background: rgba(255, 255, 255, .92);
+    border-bottom: 1px solid #cbd5e1;
+    pointer-events: none;
+  }
+  h1 { font-size: 13px; margin: 0 4px 0 0; font-weight: 700; white-space: nowrap; }
+  .chip {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 3px;
+    padding: 2px 6px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, .8);
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .chip b { font-variant-numeric: tabular-nums; }
+  #zeroState.ok { color: #146c43; font-weight: 700; }
+  #zeroState.bad { color: #b42318; font-weight: 700; }
+  @media (prefers-color-scheme: dark) {
+    #zeroState.ok { color: #6ee7a8; }
+    #zeroState.bad { color: #ff8a80; }
+  }
+  button {
+    min-height: 34px;
+    padding: 4px 8px;
+    border-radius: 7px;
+    border: 1px solid #cbd5e1;
+    background: #fff;
+    color: #18263d;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    pointer-events: auto;
+    touch-action: manipulation;
+  }
+  #hud {
+    position: fixed;
+    left: 6px;
+    right: 6px;
+    bottom: 6px;
+    z-index: 2;
+    max-height: 24vh;
+    overflow: hidden;
+    padding: 5px 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, .82);
+    font-size: 10px;
+    line-height: 1.35;
+    pointer-events: none;
+  }
+  #hud * { pointer-events: none; }
+  #activeList, #note, #log {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  #activeList { font-size: 11px; }
+  #note { margin: 1px 0; opacity: .82; }
+  #log { overflow: hidden; }
+  .row {
+    display: grid;
+    grid-template-columns: 4em 7em 6.5em 1fr;
+    gap: 5px;
+    border-bottom: 1px solid #e2e8f0;
+    white-space: nowrap;
+  }
+  .row.down { color: #1d4ed8; }
+  .row.up { color: #047857; }
+  .row.cancel { color: #b42318; font-weight: 700; }
+  #exportDialog {
+    position: fixed;
+    inset: 10px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, .97);
+  }
+  #exportDialog[hidden] { display: none; }
+  #exportDialog .line { display: flex; align-items: center; gap: 6px; pointer-events: none; }
+  #exportDialog .line button { pointer-events: auto; }
+  #exportText {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    resize: none;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 6px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11px;
+    -webkit-user-select: text;
+    user-select: text;
+    touch-action: auto;
+    pointer-events: auto;
+  }
+  #exportDialog .hint { font-size: 11px; opacity: .75; margin: 0; }
+  @media (max-width: 700px) {
+    h1 { display: none; }
+    #pad { font-size: 15px; padding: 58px 10px 26vh; }
+    #hud { max-height: 22vh; font-size: 9px; }
+    .chip { font-size: 11px; padding: 2px 4px; }
+    button { min-height: 32px; padding: 3px 6px; font-size: 11px; }
+  }
+</style>
+</head>
+<body>
+<div id="pad" aria-label="全屏多指触摸测试区域">
+  <div class="intro">
+    全屏触摸测试区
+    <small>单点、双指独立、同指往返、取消；顶部按钮与只读浮层外的位置都接收触摸</small>
+  </div>
+</div>
+<header id="bar">
+  <h1>M0.1 触摸测试</h1>
+  <span class="chip">轮次 <b id="epoch">1</b></span>
+  <span class="chip">事件 <b id="count">0</b></span>
+  <span class="chip">活动触点 <b id="active">0</b></span>
+  <span class="chip">最大 <b id="maxActive">0</b></span>
+  <span class="chip">取消 <b id="cancels">0</b></span>
+  <span class="chip"><span id="zeroState" class="ok">已归零</span></span>
+  <button id="fullscreen" type="button">全屏</button>
+  <button id="export" type="button">文本</button>
+  <button id="clear" type="button">清空记录</button>
+</header>
+<section id="hud" aria-label="只读状态">
+  <div>当前活动触点：<span id="activeList">无</span></div>
+  <div id="note">只读浮层不拦截触摸；清空记录不改变活动触点，刷新即清空。仅本机内存记录，不联网、不落盘。</div>
+  <div id="log" role="log" aria-live="polite"></div>
+</section>
+<div id="exportDialog" hidden role="dialog" aria-label="文本记录">
+  <div class="line">
+    <b>文本记录（长按全选复制；仅本机）</b>
+    <button id="closeExport" type="button">关闭</button>
+  </div>
+  <p class="hint">关闭后继续测试；文本只在内存中生成，不联网。</p>
+  <textarea id="exportText" readonly spellcheck="false" aria-label="文本记录"></textarea>
+</div>
+<script>
+(function () {
+  "use strict";
+  var pad = document.getElementById("pad");
+  var logEl = document.getElementById("log");
+  var activeEl = document.getElementById("active");
+  var activeListEl = document.getElementById("activeList");
+  var epochEl = document.getElementById("epoch");
+  var countEl = document.getElementById("count");
+  var maxEl = document.getElementById("maxActive");
+  var cancelsEl = document.getElementById("cancels");
+  var zeroEl = document.getElementById("zeroState");
+  var noteEl = document.getElementById("note");
+  var clearEl = document.getElementById("clear");
+  var fullscreenEl = document.getElementById("fullscreen");
+  var exportEl = document.getElementById("export");
+  var closeExportEl = document.getElementById("closeExport");
+  var dialogEl = document.getElementById("exportDialog");
+  var exportTextEl = document.getElementById("exportText");
+  var active = new Map();
+  var epoch = 1;
+  var seq = 0;
+  var started = performance.now();
+  var maxActive = 0;
+  var cancels = 0;
+  var dumpLines = [];
+
+  function elapsed() {
+    return (performance.now() - started).toFixed(1);
+  }
+  function pointText(id) {
+    var p = active.get(id);
+    return "ID " + id + " " + p.type + " (" + p.x + ", " + p.y + ")";
+  }
+  function renderStatus() {
+    activeEl.textContent = String(active.size);
+    countEl.textContent = String(seq);
+    epochEl.textContent = String(epoch);
+    maxEl.textContent = String(maxActive);
+    cancelsEl.textContent = String(cancels);
+    if (active.size === 0) {
+      zeroEl.textContent = "已归零";
+      zeroEl.className = "ok";
+    } else {
+      zeroEl.textContent = "未归零";
+      zeroEl.className = "bad";
+    }
+    if (active.size === 0) {
+      activeListEl.textContent = "无";
+    } else {
+      var items = [];
+      active.forEach(function (_, id) { items.push(pointText(id)); });
+      activeListEl.textContent = items.join(" · ");
+    }
+  }
+  function record(type, id, x, y) {
+    seq += 1;
+    var ms = elapsed();
+    if (type === "pointercancel") cancels += 1;
+    var cls = type === "pointerdown" ? "down" :
+      (type === "pointercancel" ? "cancel" : (type === "pointerup" ? "up" : ""));
+    var row = document.createElement("div");
+    row.className = "row " + cls;
+    var a = document.createElement("span");
+    var b = document.createElement("span");
+    var c = document.createElement("span");
+    var d = document.createElement("span");
+    a.textContent = "#" + seq;
+    b.textContent = "t+" + ms + "ms";
+    c.textContent = type;
+    d.textContent = "pointerId=" + id + " (" + x + "," + y + ") 活动=" + active.size;
+    row.appendChild(a);
+    row.appendChild(b);
+    row.appendChild(c);
+    row.appendChild(d);
+    logEl.appendChild(row);
+    while (logEl.children.length > 8) logEl.removeChild(logEl.firstChild);
+    dumpLines.push(
+      "round=" + epoch + " seq=" + seq + " t_ms=" + ms + " type=" + type +
+      " pointerId=" + id + " x=" + x + " y=" + y +
+      " active=" + active.size + " cancels=" + cancels
+    );
+    exportTextEl.value = dumpLines.join("\n");
+    renderStatus();
+  }
+  function endPointer(e, type) {
+    if (!active.has(e.pointerId)) return;
+    active.delete(e.pointerId);
+    record(type, e.pointerId, Math.round(e.clientX), Math.round(e.clientY));
+  }
+
+  pad.addEventListener("pointerdown", function (e) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    active.set(e.pointerId, {
+      type: e.pointerType || "unknown",
+      x: Math.round(e.clientX),
+      y: Math.round(e.clientY)
+    });
+    maxActive = Math.max(maxActive, active.size);
+    try { pad.setPointerCapture(e.pointerId); } catch (_) {}
+    record("pointerdown", e.pointerId, Math.round(e.clientX), Math.round(e.clientY));
+  }, { passive: false });
+
+  window.addEventListener("pointermove", function (e) {
+    if (!active.has(e.pointerId)) return;
+    active.set(e.pointerId, {
+      type: e.pointerType || "unknown",
+      x: Math.round(e.clientX),
+      y: Math.round(e.clientY)
+    });
+    e.preventDefault();
+    record("pointermove", e.pointerId, Math.round(e.clientX), Math.round(e.clientY));
+  }, { passive: false });
+
+  window.addEventListener("pointerup", function (e) {
+    endPointer(e, "pointerup");
+  }, { passive: false });
+
+  window.addEventListener("pointercancel", function (e) {
+    endPointer(e, "pointercancel");
+  }, { passive: false });
+
+  clearEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    epoch += 1;
+    seq = 0;
+    started = performance.now();
+    maxActive = active.size;
+    cancels = 0;
+    logEl.textContent = "";
+    dumpLines = [];
+    exportTextEl.value = "";
+    noteEl.textContent = active.size === 0
+      ? "记录已清空；当前无活动触点（已归零）。清空记录不改变活动触点。"
+      : "记录已清空，但仍有 " + active.size + " 个活动触点（未归零）。清空记录不会抬起触点。";
+    renderStatus();
+  });
+
+  exportEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    dialogEl.hidden = false;
+    exportTextEl.value = dumpLines.join("\n");
+  });
+  closeExportEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    dialogEl.hidden = true;
+  });
+
+  fullscreenEl.addEventListener("click", function (e) {
+    e.preventDefault();
+    if (document.fullscreenElement) {
+      if (document.exitFullscreen) document.exitFullscreen();
+    } else if (document.documentElement.requestFullscreen) {
+      var request = document.documentElement.requestFullscreen();
+      if (request && request.catch) {
+        request.catch(function () {
+          noteEl.textContent = "浏览器未允许全屏；请手动隐藏地址栏后继续。";
+        });
+      }
+    } else {
+      noteEl.textContent = "此浏览器不支持全屏按钮；请手动隐藏地址栏后继续。";
+    }
+  });
+  document.addEventListener("fullscreenchange", function () {
+    fullscreenEl.textContent = document.fullscreenElement ? "退出全屏" : "全屏";
+  });
+
+  renderStatus();
+})();
+</script>
+</body>
+</html>
