@@ -28,10 +28,38 @@ struct PacketPrefix {
     data: *mut u8,
 }
 
+#[derive(Default)]
+struct PlanePool(std::sync::Mutex<[Vec<Vec<u8>>; 3]>);
+const POOL_LIMIT: usize = 3;
 pub struct Frame {
     pub size: Size,
     pub pts: u64,
     pub planes: [Vec<u8>; 3],
+    pool: Option<std::sync::Arc<PlanePool>>,
+}
+impl Frame {
+    #[cfg(test)]
+    pub(crate) fn from_planes(size: Size, pts: u64, planes: [Vec<u8>; 3]) -> Self {
+        Self {
+            size,
+            pts,
+            planes,
+            pool: None,
+        }
+    }
+}
+impl Drop for Frame {
+    fn drop(&mut self) {
+        let Some(pool) = &self.pool else { return };
+        let Ok(mut pool) = pool.0.lock() else { return };
+        for (i, plane) in self.planes.iter_mut().enumerate() {
+            let buf = std::mem::take(plane);
+            if buf.capacity() == 0 || pool[i].len() >= POOL_LIMIT {
+                continue;
+            }
+            pool[i].push(buf);
+        }
+    }
 }
 struct Decoder {
     ctx: Ptr,
@@ -44,6 +72,7 @@ struct Decoder {
     unref: unsafe extern "C" fn(Ptr),
     send: unsafe extern "C" fn(Ptr, Ptr) -> i32,
     receive: unsafe extern "C" fn(Ptr, Ptr) -> i32,
+    pool: std::sync::Arc<PlanePool>,
     _codec: Library,
     _util: Library,
 }
@@ -130,6 +159,7 @@ impl Decoder {
                     "avcodec_receive_frame",
                     unsafe extern "C" fn(Ptr, Ptr) -> i32
                 ),
+                pool: Default::default(),
                 _codec: codec,
                 _util: util,
             };
@@ -187,25 +217,56 @@ impl Decoder {
                 if f.format != 0 || [f.width as u32, f.height as u32] != size {
                     return Err(io::Error::other("仅支持与会话尺寸相符的 YUV420P 视频"));
                 }
-                let mut planes = [vec![], vec![], vec![]];
+                let mut planes: [Vec<u8>; 3] = {
+                    let mut pool = self.pool.0.lock().unwrap();
+                    std::array::from_fn(|i| pool[i].pop().unwrap_or_default())
+                };
                 for (i, plane) in planes.iter_mut().enumerate() {
                     let step = if i == 0 { 1 } else { 2 };
                     let [w, h] = size.map(|v| v.div_ceil(step) as usize);
                     if f.data[i].is_null() || f.stride[i] < w as i32 {
                         return Err(io::Error::other("无效视频平面"));
                     }
-                    plane.reserve(w * h);
-                    for y in 0..h {
-                        plane.extend_from_slice(std::slice::from_raw_parts(
-                            f.data[i].add(y * f.stride[i] as usize),
-                            w,
-                        ));
-                    }
+                    let base = f.data[i];
+                    let stride = f.stride[i] as usize;
+                    let mut buf = std::mem::take(plane);
+                    fill_plane(
+                        &mut buf,
+                        w,
+                        h,
+                        (0..h).map(|y| std::slice::from_raw_parts(base.add(y * stride), w)),
+                    );
+                    *plane = buf;
                 }
-                latest = Some(Frame { size, pts, planes });
+                latest = Some(Frame {
+                    size,
+                    pts,
+                    planes,
+                    pool: Some(self.pool.clone()),
+                });
             }
         }
     }
+}
+
+fn fill_plane<'a>(
+    buf: &mut Vec<u8>,
+    width: usize,
+    height: usize,
+    rows: impl Iterator<Item = &'a [u8]>,
+) {
+    let len = width * height;
+    if buf.len() != len {
+        buf.resize(len, 0);
+    }
+    let mut count = 0;
+    for (y, row) in rows.enumerate() {
+        assert!(y < height, "视频平面行数过多");
+        assert_eq!(row.len(), width, "视频平面行宽不匹配");
+        buf[y * width..(y + 1) * width].copy_from_slice(row);
+        count += 1;
+    }
+    assert_eq!(count, height, "视频平面行数不足");
 }
 
 pub fn stream(
@@ -256,5 +317,28 @@ pub fn stream(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_plane_packs_strided_rows_into_reused_buffer() {
+        let stride: usize = 8;
+        let src: Vec<u8> = (0..stride * 3).map(|v| v as u8).collect();
+        let rows = (0usize..3).map(|y| &src[y * stride..y * stride + 4]);
+        let mut buf = vec![0xAA; 12];
+        fill_plane(&mut buf, 4, 3, rows);
+        assert_eq!(buf, [0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19]);
+
+        let small = [7u8, 8, 9, 10];
+        fill_plane(&mut buf, 2, 2, [&small[..2], &small[2..]].into_iter());
+        assert_eq!(buf, small);
+
+        let full = [1u8; 6];
+        fill_plane(&mut buf, 3, 2, [&full[..3], &full[3..]].into_iter());
+        assert_eq!(buf, full);
     }
 }
