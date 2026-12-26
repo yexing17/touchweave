@@ -1,5 +1,5 @@
 use crate::{
-    adb::{Device, Tunnel, VideoBitrate},
+    adb::{Device, Tunnel, VideoBitrate, VideoResolution},
     latency::{LatencyRecorder, Segment},
     protocol::{Action, Size, Touch},
     video::{self, Frame},
@@ -157,6 +157,7 @@ impl Session {
         dir: PathBuf,
         device: Option<Device>,
         bitrate: VideoBitrate,
+        resolution: VideoResolution,
         latency: Option<Arc<LatencyRecorder>>,
     ) -> Self {
         let start = Instant::now();
@@ -164,7 +165,9 @@ impl Session {
         Self::launch_with_latency(ctx, start, demo, latency, move |shared, rx| {
             if let Some(device) = device {
                 let (guard, video, control) =
-                    Tunnel::open_with_bitrate(&dir, &device, bitrate, || shared.canceled())?;
+                    Tunnel::open_with_video(&dir, &device, bitrate, resolution, || {
+                        shared.canceled()
+                    })?;
                 let result = pump(shared, &dir, video, control, rx);
                 drop(guard);
                 result

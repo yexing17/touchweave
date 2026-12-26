@@ -155,6 +155,7 @@ pub struct Snapshot {
     pub generation: u64,
     pub current_device: Option<DeviceEntry>,
     pub bitrate_mbps: Option<u32>,
+    pub max_size: Option<u32>,
     pub session_active: bool,
     pub input_armed: bool,
     pub frozen: bool,
@@ -182,7 +183,7 @@ pub trait Host {
     fn snapshot(&mut self) -> Snapshot;
     fn devices(&mut self) -> Vec<DeviceEntry>;
     fn frame(&self) -> Option<FrameView<'_>>;
-    fn select_target(&mut self, target: &str) -> Result<(), CmdError>;
+    fn select_target(&mut self, target: &str, max_size: Option<u32>) -> Result<(), CmdError>;
     fn stop(&mut self) -> Result<(), CmdError>;
     fn back(&mut self) -> Result<(), CmdError>;
     fn close(&mut self) -> Result<(), CmdError>;
@@ -304,6 +305,9 @@ fn valid_target(target: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
+pub(crate) fn valid_max_size(value: &str) -> bool {
+    matches!(value, "0" | "1600")
+}
 
 pub fn parse_cli_args(args: &[String]) -> Result<CliAction, CliError> {
     let mut session: Option<String> = None;
@@ -400,18 +404,18 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliAction, CliError> {
             ));
         }
     } else if command == "select" {
-        if command_args.len() != 1 {
+        let valid = match command_args.as_slice() {
+            [target] => valid_target(target),
+            [target, flag, value] => {
+                valid_target(target) && flag == "--max-size" && valid_max_size(value)
+            }
+            _ => false,
+        };
+        if !valid {
             return Err(usage(
                 Some(&command),
                 Some(&session),
-                "select requires exactly one <transport-id>",
-            ));
-        }
-        if !valid_target(&command_args[0]) {
-            return Err(usage(
-                Some(&command),
-                Some(&session),
-                "invalid transport-id (use 1-64 ASCII letters, digits, '_' or '-')",
+                "select requires <transport-id> [--max-size 0|1600]",
             ));
         }
     } else {
@@ -493,7 +497,9 @@ Commands:
   devices                  List redacted devices in the current session
   status                   Show read-only session status
   metrics                  Show decode/independent-paint counters
-  select <transport-id>    Bind one listed target and enter read-only preview
+  select <transport-id> [--max-size 0|1600]
+                           Bind one listed target and enter read-only preview
+                           (0 native, 1600 long-edge limit for this session)
   stop                     Stop any active input session
   back                     Return to the device list
   capture                  Write one displayed frame to the private fixed path
