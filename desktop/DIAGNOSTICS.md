@@ -21,14 +21,14 @@ touchweave-m0.exe --cli <session-name> [--timeout-ms <100..60000>] <command> [ar
 | 命令 | 行为 |
 | --- | --- |
 | `devices` | 返回当前会话脱敏设备列表（仅 `transport_id`、`connection`、`status`、`offline`、`selectable`；不含设备名/序列号）。 |
-| `status` | 只读状态：`state`、`generation`、当前设备、码率（Mbps）、`max_size` 分辨率档（原生 `0`、长边 ≤1600 为 `1600`，无活动会话为 `null`）、视频 epoch、解码/独立绘制/跳过计数、前台显示帧就绪、错误、trace 状态。 |
-| `metrics` | 只读计数快照：解码帧、独立绘制回调帧、跳过帧、播放 epoch、会话代次、`paint_independent_of_decode: true`；含当前会话近 240 个样本的分段时延 `latency`。 |
+| `status` | 只读状态：`state`、`generation`、当前设备、码率（Mbps）、`max_size` 分辨率档（原生 `0`、长边 ≤1600 为 `1600`，无活动会话为 `null`）、视频 epoch、解码/独立绘制/跳过计数、前台显示帧就绪、错误、trace 状态；新增 `instance`、`requested`、`environment`、`qpc_us`（见下文「实例、请求值与运行环境」）。 |
+| `metrics` | 只读计数快照：解码帧、独立绘制回调帧、跳过帧、播放 epoch、会话代次、`paint_independent_of_decode: true`、`instance`、`qpc_us`；含当前会话近 240 个样本的分段时延 `latency`。 |
 | `select <transport-id> [--max-size 0\|1600]` | 必须精确匹配当前列表中的唯一在线目标；复用现有选机入口并进入只读预览。不传 `--max-size` 时沿用 GUI 当前分辨率选择；显式 `0`（原生）或 `1600`（长边 ≤1600）仅作用于本次会话，不改写 GUI 选择。不修改前台保护，不自动接管，不发送任何键鼠/触摸。 |
 | `stop` | 停止已激活的输入会话（等同停止输入，不注入新事件）。幂等。 |
 | `back` | 停止当前会话并返回设备页。幂等。 |
 | `capture` | 显式将**当前已绘制帧**保存到固定私有目录的 `captures/current.ppm`；不接受路径参数。 |
-| `trace-start` | 启动只读有界时间线：250 ms 间隔、最多 240 个采样点，满额自动停止。 |
-| `trace-stop` | 停止并返回时间线（含采样点、原因、时长）及 trace 窗口的分段时延 `latency`；已自动停止的时间线可重复读取；从未启动则返回 `trace_not_active`。 |
+| `trace-start` | 启动只读有界时间线：250 ms 间隔、最多 240 个采样点，满额自动停止；返回 `instance` 与 `started_qpc_us`（Windows 共享 QPC 微秒；不可用为 `null`）。 |
+| `trace-stop` | 停止并返回时间线（含采样点、原因、时长、`stopped_at_ms`、`started_qpc_us`/`stopped_qpc_us`、`instance`）及 trace 窗口的分段时延 `latency`；采样点含 `instance_id`、`generation`、`focused`/`minimized`/`remote_session`（未知为 `"unknown"`）。已自动停止的时间线可重复读取；从未启动则返回 `trace_not_active`。 |
 | `close` | 写入成功响应后请求关闭被诊断的 GUI。 |
 
 ## 输出、退出码与超时
@@ -62,6 +62,16 @@ stdout 固定为**单行纯 ASCII JSON**（非 ASCII 以 `\uXXXX` 转义，Pytho
 - 错误输出不转发会话原始错误文本，仅返回 `{"code":"session_error","message":"video session stopped"}`。
 - `capture` 只接受显式命令且仅在 `frame_shown` 为真、当前帧序号等于已绘制序号（`PaintStats::last_seq`）且帧存在时成功；首帧尚未绘制前返回 `no_displayed_frame`。启动和普通查询不采集画面。
 - 诊断命令集合不含任何按键、鼠标、触摸、自动接管或前台保护修改；`select` 只复用现有选机并落到只读预览。
+- 新增状态/环境/时间线字段不包含路径、序列号、画面或键值；`process_name` 仅为当前可执行文件名（非完整路径），GPU 仅记录类别而非型号/序列号。报告工具只输出白名单字段。
+
+## 实例、请求值与运行环境
+
+用于区分实际 GUI 实例（非外层启动器）并在报告中标记未知值：
+
+- `instance`：`pid`（实际运行诊断端点的 GUI 进程）、`process_name`（可执行文件名，不含目录）、`started_at_ms`（实际时间毫秒）、`start_id`（`PID-启动微秒`，用于同一实例跨命令核对与重启/PID 复用区分）。`status`、`metrics`、`trace-start`、`trace-stop` 都返回；每个 trace 采样点带 `instance_id`。
+- `status.requested`：`bitrate_mbps`、`max_size`（当前会话请求值，无会话为 `null`）及 `renderer: "wgpu"`、`backend: "auto"`、`present_mode: "auto_vsync"`、`max_frame_latency: 2`（`max_frame_latency_source: "wgpu_default"`，当前未提供切换开关，仅如实报告请求值）。
+- `status.environment`：`backend`（实际 wgpu 后端）、`gpu_class`（`discrete_gpu` / `integrated_gpu` / `virtual_gpu` / `cpu` / `other`）、`refresh_hz`（仅当能对应到本窗口所在显示器时填写）、`window_size`/`display_size`（物理像素二元数组）、`scale`/`native_scale`（三位小数字符串）、`focused`、`minimized`、`fullscreen`、`remote_session`、`session_class`（`local` / `remote_active` / `remote_disconnected`）。无法读取或平台不支持时明确为字符串 `"unknown"`；例如非 Windows、未找到窗口或显示器查询失败。
+- `status.qpc_us` / `metrics.qpc_us` 与 trace 的 `started_qpc_us`/`stopped_qpc_us`：Windows `QueryPerformanceCounter` 微秒（非 Windows 或失败为 `null`），用于和 PresentMon `--qpc_time_ms` 的 `CPUStartQPCTime` 共享时钟窗口对齐。
 
 ## 分段时延（仅 `--diagnostics`，内存有界，无每帧写盘）
 
@@ -79,15 +89,56 @@ stdout 固定为**单行纯 ASCII JSON**（非 ASCII 以 `\uXXXX` 转义，Pytho
 
 `paint` 段止于 wgpu `paint` 回调开始，并非绘制完成或屏幕实际显示；输入段止于本机 socket 写完，且 `oldest_mapped_message_to_dispatch` 只到本机 egui 派发，均不是按键到手机响应。停用、重新接管与冻结会清除上述输入等待状态。离线演示的合成节奏不计入 `decode_call`/`decoded_to_publish`；各段样本数可因跳帧不同。
 
+## 采样与 PresentMon 报告入口（`desktop/diag_report.py`）
+
+此前 `bin/` 下未跟踪的一键脚本不随包；现在把可复用的采样与报告入口放在被跟踪的 `desktop/diag_report.py`（纯 Python 标准库，兼容 Python 3.8+），不新增网络监听，不修改会话传输或编码路径。
+
+```text
+# 一次启动外层/内层 GUI（自动会话名），在后台用同一 --cli 轮询采样并导出；
+# 不选机、不接管、不截图、不关闭窗口、不切窗。用户在 GUI 中手动选机后自动等待首帧。
+python -I desktop/diag_report.py sample --exe "C:\path\TouchWeave-M0.exe" [--offline] \
+  --wait-ready 120 --duration 30 --out collection.json --report-out report.json
+# 附加到已运行的 --diagnostics 会话（不启动新窗口）
+python -I desktop/diag_report.py sample --exe "C:\path\TouchWeave-M0.exe" --attach --session <name> \
+  --duration 30 --out collection.json --report-out report.md --report-format markdown
+# 可选采集 PresentMon：仅针对 CLI 返回的实际 GUI PID，独立会话名，不停止其他采集器
+python -I desktop/diag_report.py sample ... --presentmon-exe "C:\path\PresentMon.exe" --presentmon-dir outdir
+# 离线导入已有 PresentMon CSV 生成 JSON/Markdown 分段报告
+python -I desktop/diag_report.py report --collection collection.json \
+  --presentmon-csv PresentMon.csv --format markdown --out report.md
+python -I desktop/diag_report.py report --status status.json --metrics metrics.json \
+  --trace-stop trace-stop.json --presentmon-csv PresentMon.csv --format json
+```
+
+- `sample` 只发送 `status` / `metrics` / `trace-start` / `trace-stop`；记录 `touchweave.diag.collection.v1`（`status_before`、`status_after`、`metrics_polls`、`trace`、实例观察与白名单错误码）。不调用 `select`/`capture`/`stop`/`back`/`close`。GUI 只启动一次；后续全部为本机文件 IPC 子进程，不激活/切换窗口。
+- `sample --presentmon-exe ...` 调用 `--process_id <GUI PID> --timed <s> --terminate_after_timed --output_file <csv> --no_console_stats --qpc_time_ms --session_name <唯一名>`；不使用 `--stop_existing_session`/`--terminate_existing_session`。工具缺失、权限不足、提前退出或超时仅在集合/报告中标记（`tool_missing`/`tool_permission_denied`/`incomplete`），不阻断 CLI 采样或投屏，也不改退出码；CSV 路径不写入集合或报告。
+- `report` 输入集合或单条 CLI JSON 信封；输出 `touchweave.diag.report.v1`，固定分节：`program`（七段回调统计，跟踪窗口优先，缺样本给 `missing_reason`）、`presentmon`（呈现模式、提交到显示等待、显示时长、未显示行、显示变化间隔等）、`correlation`、`layers`、`physical_display`、`limitations`。报告缺失/不可读/权限不足的 PresentMon 时仍生成并返回 0（仅集合输入本身无效返回 2）。
+
+### PresentMon CSV 规则
+
+- 接受官方列名（大小写不敏感）：`Application`、`ProcessID`、`SwapChainAddress`、`PresentRuntime`（兼容旧 `Runtime`）、`PresentMode`、`CPUStartQPCTime`/`CPUStartTime`/`CPUStartDateTime`/`TimeInSeconds`、`MsUntilDisplayed`、`DisplayedTime`、`MsBetweenDisplayChange`、`MsInPresentAPI`、`MsBetweenPresents`、`MsRenderPresentLatency`、`DisplayLatency` 等。
+- 支持 UTF-8 BOM、UTF-16 BOM、空单元格、`NA`、小数逗号（如 `12,5`）及千分位格式、引号内逗号、重复表头行与完全重复数据行（去重并计数）、多进程/多窗口与截断/畸形行（计数并标记不完整，保留已解析行）。
+- 进程过滤：`ProcessID` 必须等于 CLI 报告的 GUI `instance.pid`，`Application` 基名（不区分大小写）必须等于 `instance.process_name`；外层启动器、其他 PID/旧进程与错误应用行全部计入排除计数。同一 GUI 进程存在多个 `SwapChainAddress` 时无显式 `--swapchain` 选择则拒绝给总览（`ambiguous_swapchain`），输出只用 `swapchain_1` 等别名，不回显原始地址。
+- 时间窗口对齐：优先使用共享 QPC 时钟（CSV `CPUStartQPCTime` 对应 CLI `started_qpc_us`/`stopped_qpc_us`）。默认相对时间 CSV（`CPUStartTime`/`TimeInSeconds`）必须带可信采集起点（采样集合记录或 `--presentmon-start-qpc-us`/`--presentmon-start-ms`）；`CPUStartDateTime` 用绝对时间。窗口外/无效时间/倒退时间行分别计数并排除；无时基/无窗口时仅作 `unscoped` 呈现记录汇总，不声称同一窗口或归因。
+
+### 分段、缺失与归因边界
+
+- `program.segments`：每个七段指标 `samples`、`p50_us`、`p95_us`、`max_us`、`status`、`missing_reason`（`no_samples_in_window`/`latency_unavailable`/`missing_segment`）。`paint` 仅到绘制回调开始，不是 GPU 完成或屏幕点亮。
+- `presentmon.sections`：`present_mode`/`present_runtime`（白名单归类，未知归 `other`/`Other`）；`submit_to_display_wait`（`MsUntilDisplayed`，提交到系统报告显示）；`display_duration`（`DisplayedTime`）；`display_change_interval`（`MsBetweenDisplayChange`）；`present_api_duration`（`MsInPresentAPI`）；`between_presents`（`MsBetweenPresents`）；`gpu_completion_wait`（`MsRenderPresentLatency`，Present 到 GPU 完成）；`display_latency`（`DisplayLatency`，帧起点到显示，和 `MsUntilDisplayed` 不同）；`undisplayed`（`DisplayedTime=NA` 的未显示行数与比例）；`anomalies`（负值等异常样本，保留计数/数值但不进分位数）。每个数值指标分别给出 `samples`、`min/p50/p95/max` 与缺失原因计数：`not_displayed`、`empty`、`na`、`invalid`、`negative`、`missing_column`。
+- `correlation.mode` 固定为 `aggregate_same_window_only`：程序帧与 PresentMon 行没有共享帧/Present 标识，不按时间接近把单行认领给程序帧（`per_frame_pairing=false`、`paired_samples=0`）。仅当实例 `start_id` 一致、代次未变化、PresentMon 完整可用、交换链唯一/已选、共享时基窗口有效时才标记 `same_window_aggregate=true`；否则拒绝归因并给原因（`instance_mismatch`、`generation_changed`、`presentmon_partial`/`presentmon_not_measured`、`swapchain_unavailable`、`timebase_unknown`）。报告说明未来做逐帧归因所需条件（共享唯一标识 + 同一有界时钟 + 完整代次匹配）。
+- `physical_display.measured` 恒为 `false`：PresentMon 是操作系统/驱动报告的呈现与显示计时，不是独立物理屏幕点亮证据；粗粒度统计不给出物理显示结论。`program_paint_callback`、`system_present_api`、`gpu_completion`、`system_reported_display`、`physical_display` 在 `layers` 中分列。
+- 隐私：报告只输出白名单字段；不输出原始 CSV 行/单元格、交换链地址、应用路径、CSV/可执行路径、CLI 原始错误文本；错误只保留经白名单形状校验的 `code`（如 `timeout`、`trace_active`、`permission_denied`）。
+
 ## 离线验证
 
 ```text
 cargo test --manifest-path desktop/Cargo.toml --test diag_cli -- --test-threads=1
 cargo test --manifest-path desktop/Cargo.toml --test diag_subprocess -- --test-threads=1
 cargo clippy --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
+python -I -m unittest discover -s desktop/tests -p "test_diag_report.py"
 ```
 
-`diag_cli` 通过假 GUI Host 与临时目录覆盖成功/负面路径、选择唯一性、脱敏、锁、超时/过期、显式截图、只读有界时间线；`diag_subprocess` 只运行无窗口 CLI 用法/帮助路径。真实 `--offline` 冒烟需用户在空闲桌面窗口环境执行。
+`diag_cli` 通过假 GUI Host 与临时目录覆盖成功/负面路径、选择唯一性、脱敏、锁、超时/过期、显式截图、只读有界时间线、实例/请求值/环境未知标记与 trace 焦点/远程/代次/QPC 字段；`diag_subprocess` 只运行无窗口 CLI 用法/帮助路径；`test_diag_report.py` 用合成记录覆盖 PresentMon 解析/过滤/分段/未显示/缺失原因/重复行/多交换链/时基与权限/不完整 CSV/实例与代次拒绝归因/采样器后台导出和错误不阻断。真实 `--offline` 冒烟需用户在空闲桌面窗口环境执行。
 
 ## 真实离线端到端验证（2026-12-27）
 
@@ -102,3 +153,11 @@ cargo clippy --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
 - `close`：先返回 `closing=true`，随后自有窗口正常退出（退出码 0）；会话目录无残留 `req-`/`resp-`/`tmp-` 文件，窗口已关闭。
 
 本轮仅验证 `--offline` 合成演示路径；真机、真实接管与跨平台运行仍按仓库既有口径单列未测。
+
+## T62 离线采样与 PresentMon 报告验证（2026-12-27）
+
+- **Rust**：`cargo test` 全量 131 通过、2 忽略（含 `diag_cli` 33 项新增实例/请求值/环境 unknown/焦点/最小化/远程/QPC/代次断言）；`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 通过。
+- **Python**：`desktop/tests/test_diag_report.py` 11 项通过，覆盖合成 PresentMon 官方字段 CSV（BOM、空/NA、小数逗号、重复行/重复表头、多进程/多窗口/错应用、未显示、负值异常、缺失列、截断、权限/缺失、时基/窗口/实例/代次拒绝归因）、采样器后台流程/无禁用命令/错误不阻断/CLI 子进程参数与脱敏。
+- **真实离线窗口冒烟**：用本次构建的内层 EXE 与根目录 `m0-test-13fa13d` 运行资产在 `bin/t38` 的忽略目录启动单一 `--offline --diagnostics` 会话；`desktop/diag_report.py sample --offline --duration 5` 后台采样，测试线程仅用现有 `--cli ... select demo --max-size 0` 进入演示预览，未切窗、未点击、未采图、未操作手机；最后仅对本会话调用 `close`，自有 PID 正常退出。
+- **实录结果**：同一 `start_id` 跨 status/metrics/trace 一致，`generation=1`；环境为 `backend=vulkan`、`gpu_class=integrated_gpu`、`refresh_hz=60`、`window_size=[1110,680]`、`display_size=[1920,1080]`、`scale="1.000"`、`focused=false`、`minimized=false`、`remote_session=true`、`session_class="remote_disconnected"`。`requested` 为 8 Mbps / 原生 / wgpu / auto / auto_vsync / 请求最大帧延迟 2（wgpu 默认）；`program` 的 `publish_to_prepare`/`prepare_to_paint`/`publish_to_paint` 各 5 样本（离线演示不记 `decode_call`/`decoded_to_publish`），输入相关及未接管段 0 样本并给 `missing_reason`；`presentmon` 因工具缺失为 `not_measured (tool_missing)`，采集与报告仍成功导出且不含路径；`correlation` 拒绝同一窗口归因，`physical_display.measured=false`。
+- **边界**：当时为断开 RDP 会话（`remote_disconnected`、窗口 `focused=false`），样本仅用于保护/离线路径与工具链路验证，不代表正常本地前台呈现效果、物理屏幕结果或真机/真实 PresentMon 采集；真实 PresentMon 采集与前景呈现仍为未测。

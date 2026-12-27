@@ -1101,6 +1101,77 @@ impl Desktop {
     }
 }
 
+fn valid_scale(value: f32) -> Option<f32> {
+    (value.is_finite() && value > 0.0).then_some(value)
+}
+
+fn scaled_pixels(width: f32, height: f32, scale: Option<f32>) -> Option<[u32; 2]> {
+    let scale = scale?;
+    let width = (width as f64 * scale as f64).round();
+    let height = (height as f64 * scale as f64).round();
+    if (1.0..=200_000.0).contains(&width) && (1.0..=200_000.0).contains(&height) {
+        Some([width as u32, height as u32])
+    } else {
+        None
+    }
+}
+
+fn host_environment(ctx: &egui::Context, state: &egui_wgpu::RenderState) -> diag::Environment {
+    use egui_wgpu::wgpu;
+    let info = state.adapter.get_info();
+    let backend = match info.backend {
+        wgpu::Backend::Vulkan => Some("vulkan".to_owned()),
+        wgpu::Backend::Metal => Some("metal".to_owned()),
+        wgpu::Backend::Dx12 => Some("dx12".to_owned()),
+        wgpu::Backend::Gl => Some("gl".to_owned()),
+        wgpu::Backend::BrowserWebGpu => Some("browser_webgpu".to_owned()),
+        _ => None,
+    };
+    let gpu_class = match info.device_type {
+        wgpu::DeviceType::DiscreteGpu => Some("discrete_gpu".to_owned()),
+        wgpu::DeviceType::IntegratedGpu => Some("integrated_gpu".to_owned()),
+        wgpu::DeviceType::VirtualGpu => Some("virtual_gpu".to_owned()),
+        wgpu::DeviceType::Cpu => Some("cpu".to_owned()),
+        wgpu::DeviceType::Other => Some("other".to_owned()),
+    };
+    let probe = diag::platform_probe();
+    let (window_size, viewport_display_size, scale, native_scale, focused, minimized, fullscreen) =
+        ctx.input(|input| {
+            let viewport = input.viewport();
+            let scale = valid_scale(input.pixels_per_point);
+            let native_scale = viewport.native_pixels_per_point.and_then(valid_scale);
+            let window_size = viewport
+                .inner_rect
+                .and_then(|rect| scaled_pixels(rect.width(), rect.height(), scale));
+            let display_size = viewport
+                .monitor_size
+                .and_then(|size| scaled_pixels(size.x, size.y, scale));
+            (
+                window_size,
+                display_size,
+                scale,
+                native_scale,
+                viewport.focused,
+                viewport.minimized,
+                viewport.fullscreen,
+            )
+        });
+    diag::Environment {
+        backend,
+        gpu_class,
+        refresh_hz: probe.refresh_hz,
+        window_size,
+        display_size: probe.display_size.or(viewport_display_size),
+        scale,
+        native_scale,
+        focused,
+        minimized,
+        fullscreen,
+        remote_session: probe.remote_session,
+        session_class: probe.session_class,
+    }
+}
+
 struct DiagHost<'a> {
     desktop: &'a mut Desktop,
     ctx: &'a egui::Context,
@@ -1179,6 +1250,7 @@ impl diag::Host for DiagHost<'_> {
             frame_shown,
             displayed_frame_ready,
             error,
+            environment: host_environment(self.ctx, &self.desktop.state),
         }
     }
     fn devices(&mut self) -> Vec<diag::DeviceEntry> {

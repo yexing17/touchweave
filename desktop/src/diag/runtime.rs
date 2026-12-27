@@ -2,10 +2,11 @@
 //! `Runtime::poll`; request files never mutate state from the server thread.
 
 use super::{
+    environment,
     ipc::{self, Server},
     json::{arr, obj, string, Json},
     proto::{validate_command_args, Response},
-    CmdError, DeviceEntry, Host, Snapshot, State, WakeHandle, DEMO_TARGET,
+    CmdError, DeviceEntry, Host, Instance, Snapshot, State, WakeHandle, DEMO_TARGET,
 };
 use crate::latency::{self, LatencyReport, SegmentSummary};
 use std::{
@@ -22,6 +23,7 @@ const TRACE_MAX_SAMPLES: usize = 240;
 #[derive(Clone, Debug)]
 struct TraceSample {
     t_ms: u64,
+    instance_id: String,
     generation: u64,
     state: State,
     video_epoch: u64,
@@ -30,12 +32,16 @@ struct TraceSample {
     skipped_frames: u64,
     displayed_frame_ready: bool,
     error: bool,
+    focused: Option<bool>,
+    minimized: Option<bool>,
+    remote_session: Option<bool>,
 }
 
 impl TraceSample {
-    fn from_snapshot(snapshot: &Snapshot, t_ms: u64) -> Self {
+    fn from_snapshot(snapshot: &Snapshot, t_ms: u64, instance_id: &str) -> Self {
         Self {
             t_ms,
+            instance_id: instance_id.to_owned(),
             generation: snapshot.generation,
             state: snapshot.state,
             video_epoch: snapshot.video_epoch,
@@ -44,11 +50,15 @@ impl TraceSample {
             skipped_frames: snapshot.skipped_frames,
             displayed_frame_ready: snapshot.displayed_frame_ready,
             error: snapshot.error.is_some(),
+            focused: snapshot.environment.focused,
+            minimized: snapshot.environment.minimized,
+            remote_session: snapshot.environment.remote_session,
         }
     }
     fn to_json(&self) -> Json {
         obj(vec![
             ("t_ms", Json::UInt(self.t_ms)),
+            ("instance_id", string(&self.instance_id)),
             ("generation", Json::UInt(self.generation)),
             ("state", string(self.state.as_str())),
             ("video_epoch", Json::UInt(self.video_epoch)),
@@ -60,6 +70,9 @@ impl TraceSample {
                 Json::Bool(self.displayed_frame_ready),
             ),
             ("error", Json::Bool(self.error)),
+            ("focused", bool_or_unknown(self.focused)),
+            ("minimized", bool_or_unknown(self.minimized)),
+            ("remote_session", bool_or_unknown(self.remote_session)),
         ])
     }
 }
@@ -71,6 +84,9 @@ struct TraceState {
     active: bool,
     started_at: Option<Instant>,
     started_at_ms: Option<u64>,
+    started_qpc_us: Option<u64>,
+    stopped_at_ms: Option<u64>,
+    stopped_qpc_us: Option<u64>,
     next_due: Option<Instant>,
     samples: Vec<TraceSample>,
     stopped_reason: Option<&'static str>,
@@ -87,6 +103,9 @@ impl TraceState {
             active: false,
             started_at: None,
             started_at_ms: None,
+            started_qpc_us: None,
+            stopped_at_ms: None,
+            stopped_qpc_us: None,
             next_due: None,
             samples: Vec::new(),
             stopped_reason: None,
@@ -106,6 +125,12 @@ impl TraceState {
             self.active = false;
             self.stopped_reason = Some(reason);
             self.stopped_duration_ms = Some(self.duration_ms());
+            self.stopped_at_ms = Some(ipc::unix_ms());
+            self.stopped_qpc_us = if self.started_qpc_us.is_some() {
+                environment::qpc_us()
+            } else {
+                None
+            };
             self.next_due = None;
         }
     }
@@ -133,6 +158,7 @@ pub struct Runtime {
     rx: Receiver<ipc::GuiRequest>,
     server: Option<Server>,
     trace: TraceState,
+    instance: Instance,
 }
 
 impl Runtime {
@@ -165,6 +191,7 @@ impl Runtime {
             rx,
             server: Some(server),
             trace: TraceState::new(interval, max_samples),
+            instance: Instance::current(),
         })
     }
 
@@ -208,9 +235,11 @@ impl Runtime {
                     .map(|t| now.saturating_duration_since(t).as_millis() as u64)
                     .unwrap_or(0);
                 let snapshot = host.snapshot();
-                self.trace
-                    .samples
-                    .push(TraceSample::from_snapshot(&snapshot, t_ms));
+                self.trace.samples.push(TraceSample::from_snapshot(
+                    &snapshot,
+                    t_ms,
+                    &self.instance.start_id,
+                ));
                 if self.trace.samples.len() >= self.trace.max_samples {
                     self.trace.stop("limit_reached");
                     self.trace.latency = host.stop_trace_latency();
@@ -281,6 +310,10 @@ impl Runtime {
                     ("input_armed", Json::Bool(snapshot.input_armed)),
                     ("error", error_json(&snapshot)),
                     ("trace", self.trace.meta_json()),
+                    ("instance", self.instance.to_json()),
+                    ("requested", requested_json(&snapshot)),
+                    ("environment", snapshot.environment.to_json()),
+                    ("qpc_us", qpc_json()),
                 ]))
             }
             "metrics" => {
@@ -303,6 +336,8 @@ impl Runtime {
                     ("trace_active", Json::Bool(self.trace.active)),
                     ("error", error_json(&snapshot)),
                     ("latency", latency_json(&latency)),
+                    ("instance", self.instance.to_json()),
+                    ("qpc_us", qpc_json()),
                 ]))
             }
             "select" => self.select(args, host),
@@ -379,14 +414,19 @@ impl Runtime {
         self.trace.active = true;
         self.trace.started_at = Some(now);
         self.trace.started_at_ms = Some(ipc::unix_ms());
+        self.trace.started_qpc_us = environment::qpc_us();
+        self.trace.stopped_at_ms = None;
+        self.trace.stopped_qpc_us = None;
         self.trace.next_due = Some(now + self.trace.interval);
         self.trace.stopped_reason = None;
         self.trace.stopped_duration_ms = None;
         self.trace.latency = LatencyReport::default();
         self.trace.samples.clear();
-        self.trace
-            .samples
-            .push(TraceSample::from_snapshot(&snapshot, 0));
+        self.trace.samples.push(TraceSample::from_snapshot(
+            &snapshot,
+            0,
+            &self.instance.start_id,
+        ));
         if self.trace.samples.len() >= self.trace.max_samples {
             self.trace.stop("limit_reached");
             self.trace.latency = host.stop_trace_latency();
@@ -407,6 +447,11 @@ impl Runtime {
             ("sample_count", Json::UInt(self.trace.samples.len() as u64)),
             ("generation", Json::UInt(snapshot.generation)),
             ("state", string(snapshot.state.as_str())),
+            ("instance", self.instance.to_json()),
+            (
+                "started_qpc_us",
+                self.trace.started_qpc_us.map_or(Json::Null, Json::UInt),
+            ),
         ]))
     }
 
@@ -436,6 +481,10 @@ impl Runtime {
                 "started_at_ms",
                 self.trace.started_at_ms.map_or(Json::Null, Json::UInt),
             ),
+            (
+                "stopped_at_ms",
+                self.trace.stopped_at_ms.map_or(Json::Null, Json::UInt),
+            ),
             ("duration_ms", Json::UInt(self.trace.duration_ms())),
             ("sample_count", Json::UInt(self.trace.samples.len() as u64)),
             ("latency", latency_json(&self.trace.latency)),
@@ -447,6 +496,15 @@ impl Runtime {
                     .iter()
                     .map(TraceSample::to_json)
                     .collect()),
+            ),
+            ("instance", self.instance.to_json()),
+            (
+                "started_qpc_us",
+                self.trace.started_qpc_us.map_or(Json::Null, Json::UInt),
+            ),
+            (
+                "stopped_qpc_us",
+                self.trace.stopped_qpc_us.map_or(Json::Null, Json::UInt),
             ),
         ]))
     }
@@ -515,6 +573,36 @@ impl Runtime {
             ("input_armed", Json::Bool(snapshot.input_armed)),
         ]))
     }
+}
+
+fn requested_json(snapshot: &Snapshot) -> Json {
+    obj(vec![
+        (
+            "bitrate_mbps",
+            snapshot
+                .bitrate_mbps
+                .map_or(Json::Null, |v| Json::UInt(v as u64)),
+        ),
+        (
+            "max_size",
+            snapshot
+                .max_size
+                .map_or(Json::Null, |v| Json::UInt(v as u64)),
+        ),
+        ("renderer", string("wgpu")),
+        ("backend", string("auto")),
+        ("present_mode", string("auto_vsync")),
+        ("max_frame_latency", Json::UInt(2)),
+        ("max_frame_latency_source", string("wgpu_default")),
+    ])
+}
+
+fn qpc_json() -> Json {
+    environment::qpc_us().map_or(Json::Null, Json::UInt)
+}
+
+fn bool_or_unknown(value: Option<bool>) -> Json {
+    value.map_or_else(|| Json::Str("unknown".to_owned()), Json::Bool)
 }
 
 fn latency_json(report: &LatencyReport) -> Json {

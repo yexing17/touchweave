@@ -1465,3 +1465,322 @@ fn displayed_frame_gate_and_state_mapping_are_explicit() {
         State::Preview
     );
 }
+
+#[test]
+fn status_reports_gui_instance_requested_values_and_unknown_environment() {
+    let base = TempBase::new("instance-env");
+    let wake = WakeHandle::new();
+    let mut host = FakeHost {
+        snapshot: Snapshot {
+            bitrate_mbps: Some(24),
+            max_size: Some(0),
+            generation: 3,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut runtime = Runtime::start_in("inst", base.path(), wake).expect("runtime");
+    let status = call_ipc(&mut runtime, &mut host, base.path(), "inst", "status", &[]);
+    assert!(status.ok, "{}", status.to_json().to_json_string());
+
+    let instance = status.data.get("instance").expect("instance context");
+    assert_eq!(
+        instance.get("pid").and_then(diag::json::Json::as_u64),
+        Some(std::process::id() as u64)
+    );
+    assert!(instance
+        .get("process_name")
+        .and_then(diag::json::Json::as_str)
+        .is_some_and(|name| { !name.is_empty() && !name.contains('/') && !name.contains('\\') }));
+    assert!(instance
+        .get("started_at_ms")
+        .and_then(diag::json::Json::as_u64)
+        .is_some_and(|ms| ms > 1_600_000_000_000));
+    let start_id = instance
+        .get_str("start_id")
+        .expect("startup identity")
+        .to_owned();
+    assert!(!start_id.is_empty());
+
+    let requested = status.data.get("requested").expect("requested values");
+    assert_eq!(
+        requested
+            .get("bitrate_mbps")
+            .and_then(diag::json::Json::as_u64),
+        Some(24)
+    );
+    assert_eq!(
+        requested.get("max_size").and_then(diag::json::Json::as_u64),
+        Some(0)
+    );
+    assert_eq!(requested.get_str("renderer"), Some("wgpu"));
+    assert_eq!(requested.get_str("backend"), Some("auto"));
+    assert_eq!(requested.get_str("present_mode"), Some("auto_vsync"));
+    assert_eq!(
+        requested
+            .get("max_frame_latency")
+            .and_then(diag::json::Json::as_u64),
+        Some(2)
+    );
+
+    let environment = status.data.get("environment").expect("environment");
+    for key in [
+        "backend",
+        "gpu_class",
+        "refresh_hz",
+        "window_size",
+        "display_size",
+        "scale",
+        "native_scale",
+        "focused",
+        "minimized",
+        "fullscreen",
+        "remote_session",
+        "session_class",
+    ] {
+        assert_eq!(
+            environment.get_str(key),
+            Some("unknown"),
+            "unreadable/absent value must be explicitly unknown: {key}"
+        );
+    }
+
+    // The same GUI instance is reported across CLI commands.
+    let status_again = call_ipc(&mut runtime, &mut host, base.path(), "inst", "status", &[]);
+    assert_eq!(
+        status_again.data.get("instance"),
+        status.data.get("instance")
+    );
+    let metrics = call_ipc(&mut runtime, &mut host, base.path(), "inst", "metrics", &[]);
+    assert_eq!(metrics.data.get("instance"), status.data.get("instance"));
+    assert_eq!(
+        metrics
+            .data
+            .get("instance")
+            .and_then(|i| i.get_str("start_id")),
+        Some(start_id.as_str())
+    );
+    assert!(
+        !status
+            .to_json()
+            .to_json_string()
+            .contains(base.path().to_string_lossy().as_ref()),
+        "diagnostics output must not include local paths"
+    );
+}
+
+#[test]
+fn status_reports_known_environment_and_unknown_missing_fields() {
+    let base = TempBase::new("known-env");
+    let wake = WakeHandle::new();
+    let mut host = FakeHost::default();
+    host.snapshot.environment = diag::Environment {
+        backend: Some("vulkan".into()),
+        gpu_class: Some("discrete_gpu".into()),
+        refresh_hz: Some(60),
+        window_size: Some([1110, 680]),
+        display_size: Some([1920, 1080]),
+        scale: Some(1.25),
+        native_scale: Some(1.0),
+        focused: Some(true),
+        minimized: Some(false),
+        fullscreen: Some(true),
+        remote_session: Some(true),
+        session_class: Some("remote_disconnected".into()),
+    };
+    let mut runtime = Runtime::start_in("env2", base.path(), wake).expect("runtime");
+    let status = call_ipc(&mut runtime, &mut host, base.path(), "env2", "status", &[]);
+    let env = status.data.get("environment").expect("environment");
+    assert_eq!(env.get_str("backend"), Some("vulkan"));
+    assert_eq!(env.get_str("gpu_class"), Some("discrete_gpu"));
+    assert_eq!(env.get("refresh_hz").unwrap().as_u64(), Some(60));
+    assert_eq!(
+        env.get("window_size").unwrap().as_arr().unwrap(),
+        [diag::json::Json::UInt(1110), diag::json::Json::UInt(680)]
+    );
+    assert_eq!(
+        env.get("display_size").unwrap().as_arr().unwrap(),
+        [diag::json::Json::UInt(1920), diag::json::Json::UInt(1080)]
+    );
+    assert_eq!(env.get_str("scale"), Some("1.250"));
+    assert_eq!(env.get_str("native_scale"), Some("1.000"));
+    assert_eq!(env.get_bool("focused"), Some(true));
+    assert_eq!(env.get_bool("minimized"), Some(false));
+    assert_eq!(env.get_bool("fullscreen"), Some(true));
+    assert_eq!(env.get_bool("remote_session"), Some(true));
+    assert_eq!(env.get_str("session_class"), Some("remote_disconnected"));
+
+    host.snapshot.environment.refresh_hz = None;
+    host.snapshot.environment.window_size = None;
+    host.snapshot.environment.scale = Some(f32::NAN);
+    host.snapshot.environment.focused = None;
+    host.snapshot.environment.session_class = None;
+    let status = call_ipc(&mut runtime, &mut host, base.path(), "env2", "status", &[]);
+    let env = status.data.get("environment").expect("environment");
+    assert_eq!(env.get_str("refresh_hz"), Some("unknown"));
+    assert_eq!(env.get_str("window_size"), Some("unknown"));
+    assert_eq!(env.get_str("scale"), Some("unknown"));
+    assert_eq!(env.get_str("focused"), Some("unknown"));
+    assert_eq!(env.get_str("session_class"), Some("unknown"));
+    assert_eq!(env.get_str("backend"), Some("vulkan"));
+}
+
+#[test]
+fn trace_marks_instance_generation_focus_minimized_remote_and_qpc_bounds() {
+    let base = TempBase::new("trace-env");
+    let wake = WakeHandle::new();
+    let mut host = FakeHost {
+        snapshot: Snapshot {
+            state: State::Preview,
+            generation: 4,
+            session_active: true,
+            ..Default::default()
+        },
+        devices: vec![DeviceEntry::demo()],
+        ..Default::default()
+    };
+    host.snapshot.environment.focused = Some(false);
+    host.snapshot.environment.minimized = Some(false);
+    host.snapshot.environment.remote_session = Some(true);
+    host.snapshot.environment.session_class = Some("remote_disconnected".into());
+    let mut runtime =
+        Runtime::start_in_with_trace("tenv", base.path(), wake, Duration::from_millis(10), 16)
+            .expect("runtime");
+    let started = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "tenv",
+        "trace-start",
+        &[],
+    );
+    assert!(started.ok, "{}", started.to_json().to_json_string());
+    let traced_start_id = started
+        .data
+        .get("instance")
+        .and_then(|i| i.get_str("start_id"))
+        .expect("trace instance")
+        .to_owned();
+    assert!(!traced_start_id.is_empty());
+    if cfg!(windows) {
+        assert!(
+            started
+                .data
+                .get("started_qpc_us")
+                .and_then(diag::json::Json::as_u64)
+                .is_some(),
+            "Windows shared QPC start must be reported"
+        );
+    }
+
+    host.snapshot.generation = 5;
+    host.snapshot.environment.focused = Some(true);
+    host.snapshot.environment.minimized = Some(true);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        std::thread::sleep(Duration::from_millis(12));
+        runtime.poll(&mut host);
+        let status = call_ipc(&mut runtime, &mut host, base.path(), "tenv", "status", &[]);
+        let trace = status.data.get("trace").unwrap();
+        if trace
+            .get("sample_count")
+            .and_then(diag::json::Json::as_u64)
+            .unwrap_or(0)
+            >= 2
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "trace did not sample twice");
+    }
+    let stopped = call_ipc(
+        &mut runtime,
+        &mut host,
+        base.path(),
+        "tenv",
+        "trace-stop",
+        &[],
+    );
+    assert!(stopped.ok, "{}", stopped.to_json().to_json_string());
+    let instance = stopped.data.get("instance").expect("instance");
+    let start_id = instance.get_str("start_id").unwrap().to_owned();
+    assert_eq!(start_id, traced_start_id);
+    assert!(stopped
+        .data
+        .get("stopped_at_ms")
+        .and_then(diag::json::Json::as_u64)
+        .is_some());
+    if cfg!(windows) {
+        let start_qpc = stopped
+            .data
+            .get("started_qpc_us")
+            .and_then(diag::json::Json::as_u64)
+            .expect("started qpc");
+        let stop_qpc = stopped
+            .data
+            .get("stopped_qpc_us")
+            .and_then(diag::json::Json::as_u64)
+            .expect("stopped qpc");
+        assert!(stop_qpc >= start_qpc);
+    }
+    let samples = stopped.data.get("samples").unwrap().as_arr().unwrap();
+    assert!(samples.len() >= 2);
+    assert_eq!(
+        samples[0].get_str("instance_id"),
+        Some(start_id.as_str()),
+        "timeline samples are tagged with the GUI startup identity"
+    );
+    assert_eq!(samples[0].get_bool("focused"), Some(false));
+    assert_eq!(samples[0].get_bool("minimized"), Some(false));
+    assert_eq!(samples[0].get_bool("remote_session"), Some(true));
+    assert_eq!(samples[0].get("generation").unwrap().as_u64(), Some(4));
+    let last = samples.last().unwrap();
+    assert_eq!(last.get_bool("focused"), Some(true));
+    assert_eq!(last.get_bool("minimized"), Some(true));
+    let generations: Vec<u64> = samples
+        .iter()
+        .map(|s| s.get("generation").unwrap().as_u64().unwrap())
+        .collect();
+    assert!(generations.contains(&4) && generations.contains(&5));
+    // Unknown environment fields stay explicit on timeline samples.
+    let unknown_status = {
+        let mut host2 = FakeHost::default();
+        host2.snapshot.environment.focused = None;
+        host2.snapshot.environment.minimized = None;
+        host2.snapshot.environment.remote_session = None;
+        let base2 = TempBase::new("trace-unknown");
+        let mut runtime2 = Runtime::start_in_with_trace(
+            "tunk",
+            base2.path(),
+            WakeHandle::new(),
+            Duration::from_millis(50),
+            4,
+        )
+        .expect("runtime");
+        let _ = call_ipc(
+            &mut runtime2,
+            &mut host2,
+            base2.path(),
+            "tunk",
+            "trace-start",
+            &[],
+        );
+        let stopped = call_ipc(
+            &mut runtime2,
+            &mut host2,
+            base2.path(),
+            "tunk",
+            "trace-stop",
+            &[],
+        );
+        stopped
+    };
+    let sample = &unknown_status
+        .data
+        .get("samples")
+        .unwrap()
+        .as_arr()
+        .unwrap()[0];
+    assert_eq!(sample.get_str("focused"), Some("unknown"));
+    assert_eq!(sample.get_str("minimized"), Some("unknown"));
+    assert_eq!(sample.get_str("remote_session"), Some("unknown"));
+}
