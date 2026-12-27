@@ -832,8 +832,9 @@ class FixtureAndCliTest(unittest.TestCase):
         self.assertEqual(summary["input_rows_reordered"], 1)
         self.assertEqual(summary["wrap_transitions"], 2)
         self.assertEqual(summary["missing_source_frames_in_gaps"], 1)
-        self.assertEqual(summary["graded_group_count"], 1)
-        self.assertEqual(summary["ungraded_group_count"], 2)
+        self.assertEqual(summary["graded_group_count"], 0)
+        self.assertEqual(summary["ungraded_group_count"], 3)
+        self.assertEqual(summary["zero_crossing_count"], 5)
         self.assertEqual(summary["dispositions"]["unknown_frame"], 1)
         self.assertEqual(summary["dispositions"]["out_of_order"], 1)
         self.assertEqual(summary["dispositions"]["repeat_reappearance"], 1)
@@ -856,11 +857,17 @@ class FixtureAndCliTest(unittest.TestCase):
         self.assertAlmostEqual(group["stats_ms"]["p50"], 16.666667, places=5)
         self.assertAlmostEqual(group["stats_ms"]["p95"], 16.666667, places=5)
         self.assertAlmostEqual(group["stats_ms"]["max"], 16.666667, places=5)
-        self.assertAlmostEqual(group["error_ms"], 4.166667, places=5)
+        # Occluded/unreadable rows no longer tighten lower bounds: the
+        # synthetic occlusion gap widens error_ms and one pair crosses zero,
+        # so the conservative rule leaves this group ungraded.
+        self.assertAlmostEqual(group["error_ms"], 20.833333, places=5)
         self.assertEqual(group["error_bounds_complete"], True)
         self.assertEqual(group["negative_difference_count"], 0)
-        self.assertEqual(group["grade"]["status"], "graded")
-        self.assertEqual(group["grade"]["level"], "excellent")
+        self.assertEqual(group["zero_crossing_count"], 1)
+        self.assertEqual(group["grade"]["status"], "ungraded")
+        self.assertIsNone(group["grade"]["level"])
+        self.assertEqual(group["grade"]["label"], "证据不足")
+        self.assertEqual(group["grade"]["reasons"], ["interval_crosses_zero"])
         self.assertEqual(group["grade"]["exceeded"], [])
 
         wrap_group = session_w["pairing_groups"][0]
@@ -917,8 +924,9 @@ class FixtureAndCliTest(unittest.TestCase):
                 "raw_denominator",
                 "pairable_rate",
                 "error_ms",
-                "grade: graded excellent",
                 "grade: ungraded none",
+                "interval_crosses_zero",
+                "unexplained_negative_difference",
                 "证据不足",
                 "negative_difference_count",
                 "never filled",
@@ -1005,6 +1013,245 @@ class FixtureAndCliTest(unittest.TestCase):
             group = session_report["pairing_groups"][0]
             self.assertEqual(group["paired_count"], 0)
             self.assertEqual(group["raw_denominator"], 1)
+
+
+class TimingInvariantAndReviewRuleTest(unittest.TestCase):
+    def test_per_frame_scan_offset_backward_effective_time_is_rejected(self):
+        rows = [
+            {"camera_frame": 0, "t_ms": 0.0,
+             "phone": absent_reading(), "desktop": absent_reading()},
+            {"camera_frame": 1, "t_ms": 10.0,
+             "phone": frame_reading(0, scan_offset_ms=2.0),
+             "desktop": absent_reading()},
+            {"camera_frame": 2, "t_ms": 11.0,
+             "phone": frame_reading(1, scan_offset_ms=-2.0),
+             "desktop": absent_reading()},
+        ]
+        doc = base_doc(
+            [session(0, 0, "synthetic-phone-a", rows)], timing="per_frame"
+        )
+        with self.assertRaises(ValueError):
+            dual_screen_latency.analyze(doc)
+
+    def test_fixed_rate_scan_offset_backward_effective_time_is_rejected(self):
+        rows = [
+            {"camera_frame": 0,
+             "phone": absent_reading(),
+             "desktop": frame_reading(0, scan_offset_ms=0.0)},
+            {"camera_frame": 1,
+             "phone": absent_reading(),
+             "desktop": frame_reading(1, scan_offset_ms=-10.0)},
+        ]
+        doc = base_doc([session(0, 0, "synthetic-phone-a", rows)])
+        with self.assertRaises(ValueError):
+            dual_screen_latency.analyze(doc)
+
+    def test_bounded_pairs_always_keep_order_and_non_negative_error(self):
+        payload = json.loads(FIXTURE.read_text(encoding="utf8"))
+        report = dual_screen_latency.analyze(payload)
+        checked = 0
+        for session_report in report["sessions"]:
+            for group in session_report["pairing_groups"]:
+                for pair in group["pairs"]:
+                    if pair["bounded"]:
+                        checked += 1
+                        self.assertLessEqual(
+                            pair["difference_lower_ms"],
+                            pair["difference_upper_ms"],
+                        )
+                        self.assertGreaterEqual(pair["error_bound_ms"], 0.0)
+        self.assertGreater(checked, 0)
+
+    def test_occluded_and_unreadable_rows_do_not_tighten_lower_bound(self):
+        for state in ("occluded", "unreadable"):
+            with self.subTest(state=state):
+                rows = [
+                    {"camera_frame": 0, "t_ms": 0.0,
+                     "phone": absent_reading(), "desktop": absent_reading()},
+                    {"camera_frame": 1, "t_ms": 10.0,
+                     "phone": frame_reading(0), "desktop": frame_reading(0)},
+                    {"camera_frame": 2, "t_ms": 100.0,
+                     "phone": {"state": state}, "desktop": {"state": state}},
+                    {"camera_frame": 3, "t_ms": 200.0,
+                     "phone": frame_reading(1), "desktop": frame_reading(1)},
+                ]
+                doc = base_doc(
+                    [session(0, 0, "synthetic-phone-a", rows)],
+                    timing="per_frame",
+                )
+                group = dual_screen_latency.analyze(doc)["sessions"][0][
+                    "pairing_groups"
+                ][0]
+                pair = [
+                    item for item in group["pairs"]
+                    if item["source_seq"] == 1
+                ][0]
+                self.assertAlmostEqual(
+                    pair["difference_lower_ms"], -190.0, places=6
+                )
+                self.assertAlmostEqual(
+                    pair["difference_upper_ms"], 190.0, places=6
+                )
+                self.assertAlmostEqual(pair["error_bound_ms"], 190.0, places=6)
+
+    def test_unknown_frame_does_not_tighten_lower_bound(self):
+        rows = [
+            {"camera_frame": 0, "t_ms": 0.0,
+             "phone": absent_reading(), "desktop": absent_reading()},
+            {"camera_frame": 1, "t_ms": 10.0,
+             "phone": frame_reading(0), "desktop": frame_reading(0)},
+            {"camera_frame": 2, "t_ms": 100.0,
+             "phone": frame_reading(5), "desktop": frame_reading(5)},
+            {"camera_frame": 3, "t_ms": 200.0,
+             "phone": frame_reading(1), "desktop": frame_reading(1)},
+        ]
+        doc = base_doc(
+            [session(0, 0, "synthetic-phone-a", rows)],
+            timing="per_frame",
+            known_frames=[0, 1],
+        )
+        session_report = dual_screen_latency.analyze(doc)["sessions"][0]
+        self.assertEqual(session_report["dispositions"]["phone"]["unknown_frame"], 1)
+        group = session_report["pairing_groups"][0]
+        pair = [item for item in group["pairs"] if item["source_seq"] == 1][0]
+        self.assertAlmostEqual(pair["difference_lower_ms"], -190.0, places=6)
+        self.assertAlmostEqual(pair["difference_upper_ms"], 190.0, places=6)
+        self.assertAlmostEqual(pair["error_bound_ms"], 190.0, places=6)
+
+    def test_absent_and_different_known_frame_tighten_lower_bound(self):
+        cases = [
+            ("absent", absent_reading(), 1),
+            ("known_frame", frame_reading(2), 3),
+        ]
+        for label, middle, target in cases:
+            with self.subTest(middle=label):
+                rows = [
+                    {"camera_frame": 0, "t_ms": 0.0,
+                     "phone": absent_reading(), "desktop": absent_reading()},
+                    {"camera_frame": 1, "t_ms": 10.0,
+                     "phone": frame_reading(0), "desktop": frame_reading(0)},
+                    {"camera_frame": 2, "t_ms": 100.0,
+                     "phone": middle, "desktop": middle},
+                    {"camera_frame": 3, "t_ms": 200.0,
+                     "phone": frame_reading(target),
+                     "desktop": frame_reading(target)},
+                ]
+                doc = base_doc(
+                    [session(0, 0, "synthetic-phone-a", rows)],
+                    timing="per_frame",
+                )
+                group = dual_screen_latency.analyze(doc)["sessions"][0][
+                    "pairing_groups"
+                ][0]
+                pair = [
+                    item for item in group["pairs"]
+                    if item["source_seq"] == target
+                ][0]
+                self.assertAlmostEqual(
+                    pair["difference_lower_ms"], -100.0, places=6
+                )
+                self.assertAlmostEqual(
+                    pair["difference_upper_ms"], 100.0, places=6
+                )
+                self.assertAlmostEqual(pair["error_bound_ms"], 100.0, places=6)
+
+    def test_exact_unrounded_values_control_grade_thresholds(self):
+        offset = 0.0000004
+        p50_case = grading_doc_with_desktop_offset([5] * 40, offset)
+        p50_group = dual_screen_latency.analyze(p50_case)["sessions"][0][
+            "pairing_groups"
+        ][0]
+        self.assertEqual(p50_group["paired_count"], 40)
+        self.assertEqual(p50_group["stats_ms"]["p50"], 25.0)
+        self.assertEqual(p50_group["grade"]["status"], "graded")
+        self.assertEqual(p50_group["grade"]["level"], "good")
+        self.assertEqual(p50_group["grade"]["label"], "良好")
+
+        p95_case = grading_doc_with_desktop_offset([5] * 20 + [8] * 20, offset)
+        p95_group = dual_screen_latency.analyze(p95_case)["sessions"][0][
+            "pairing_groups"
+        ][0]
+        self.assertEqual(p95_group["stats_ms"]["p50"], 25.0)
+        self.assertEqual(p95_group["stats_ms"]["p95"], 40.0)
+        self.assertEqual(p95_group["grade"]["status"], "graded")
+        self.assertEqual(p95_group["grade"]["level"], "good")
+        self.assertEqual(p95_group["grade"]["label"], "良好")
+
+    def test_negative_differences_remain_in_stats_but_never_grade(self):
+        doc = base_doc([
+            session(
+                0, 0, "synthetic-phone-a",
+                fixed_rate_observations(
+                    list(range(48)), phone_lag=4, desktop_lag=0
+                ),
+            )
+        ])
+        group = dual_screen_latency.analyze(doc)["sessions"][0][
+            "pairing_groups"
+        ][0]
+        self.assertEqual(group["raw_denominator"], 48)
+        self.assertEqual(group["paired_count"], 48)
+        self.assertEqual(group["negative_difference_count"], 48)
+        self.assertEqual(group["review_required"], True)
+        self.assertEqual(group["stats_ms"]["p50"], -16.666667)
+        self.assertEqual(group["stats_ms"]["p95"], -16.666667)
+        self.assertEqual(group["grade"]["status"], "ungraded")
+        self.assertIsNone(group["grade"]["level"])
+        self.assertEqual(group["grade"]["label"], "证据不足")
+        self.assertIn(
+            "unexplained_negative_difference", group["grade"]["reasons"]
+        )
+        self.assertEqual(
+            group["pairs"][0]["negative_class"], "outside_uncertainty"
+        )
+
+    def test_cross_zero_interval_blocks_grading_with_reason(self):
+        doc = grading_doc_with_desktop_offset([1] * 40, -0.5)
+        group = dual_screen_latency.analyze(doc)["sessions"][0][
+            "pairing_groups"
+        ][0]
+        self.assertEqual(group["paired_count"], 40)
+        self.assertGreater(group["stats_ms"]["p50"], 0.0)
+        self.assertEqual(group["grade"]["status"], "ungraded")
+        self.assertIsNone(group["grade"]["level"])
+        self.assertIn("interval_crosses_zero", group["grade"]["reasons"])
+        self.assertGreater(group["zero_crossing_count"], 0)
+        self.assertTrue(any(pair["crosses_zero"] for pair in group["pairs"]))
+
+    def test_slight_negative_within_uncertainty_is_explicit_and_ungraded(self):
+        doc = grading_doc_with_desktop_offset([0] * 40, -0.0001)
+        group = dual_screen_latency.analyze(doc)["sessions"][0][
+            "pairing_groups"
+        ][0]
+        self.assertEqual(group["paired_count"], 40)
+        self.assertEqual(group["negative_difference_count"], 40)
+        self.assertEqual(group["stats_ms"]["p50"], -0.0001)
+        self.assertEqual(
+            group["negative_within_uncertainty_count"], 40
+        )
+        self.assertEqual(
+            group["negative_outside_uncertainty_count"], 0
+        )
+        self.assertTrue(
+            all(
+                pair["negative_class"] == "scan_boundary_within_uncertainty"
+                for pair in group["pairs"]
+            )
+        )
+        self.assertEqual(group["grade"]["status"], "ungraded")
+        self.assertIn(
+            "negative_within_scan_uncertainty", group["grade"]["reasons"]
+        )
+
+
+def grading_doc_with_desktop_offset(lags_frames, offset, *, fps=200.0):
+    rows = variable_lag_observations(lags_frames)
+    for row in rows:
+        if row["desktop"].get("state") == "frame":
+            row["desktop"]["scan_offset_ms"] = float(offset)
+    return base_doc(
+        [session(0, 0, "synthetic-phone-a", rows)], fps=fps
+    )
 
 
 if __name__ == "__main__":

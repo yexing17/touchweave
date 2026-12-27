@@ -9,7 +9,7 @@
 仅新增以下文件，未改动现有应用、CLI、既有测试、页面或文档：
 
 - `desktop/dual_screen_latency.py`：离线配对、异常分类与延迟分级库和命令行（`touchweave.dual_screen.v1` → `touchweave.dual_screen.report.v1`）。
-- `desktop/tests/test_dual_screen_latency.py`：20 项合成回归测试（时间戳/固定采样率、重复/重现/乱序、回绕对齐、会话/设备/方向/边沿边界、遮挡/无法辨识/缺失/未知帧、采集缺口、倒序行、扫描相位/误差界、负差复核、LAT-05 评级边界、样本不足与不可比较、严格校验、确定性、CLI、motion.html 常量复用）。
+- `desktop/tests/test_dual_screen_latency.py`：30 项合成回归测试（时间戳/固定采样率、重复/重现/乱序、回绕对齐、会话/设备/方向/边沿边界、遮挡/无法辨识/缺失/未知帧、采集缺口、倒序行、扫描相位/误差界与有效时间单调拒绝、负差复核与跨零/不确定性分类、未舍入阈值判定、LAT-05 评级边界、样本不足与不可比较、严格校验、确定性、CLI、motion.html 常量复用）。
 - `desktop/tests/fixtures/dual-screen-synthetic.json`：T60 合成双屏夹具（`evidence="simulated"`，仅作回归，不是实拍证据）。
 - `desktop/DUAL-SCREEN-LATENCY.md`：本记录。
 
@@ -85,6 +85,7 @@ python -I desktop/dual_screen_latency.py desktop/tests/fixtures/dual-screen-synt
 - `camera.timebase` 必须为 `"unified_ms"`：两屏观测必须在同一相机统一毫秒时基上。所有时间/时长字段均以 `_ms` 结尾。
 - `camera.timing="fixed_rate"`：必须有正有限 `fps`，可选非负 `start_ms`（默认 0）；禁止在观测行写 `t_ms`。相机帧时刻为 `start_ms + camera_frame * 1000 / fps`，时间分辨率为 `1000 / fps` ms。
 - `camera.timing="per_frame"`：每个观测行必须有非负有限 `t_ms`，按 `camera_frame` 排序后必须严格递增；不允许 `camera.fps`/`start_ms`。实际采样分辨率按相邻行 `Δt / Δcamera_frame` 的中位数计算；有效帧率低于 120 FPS 时该组不给等级。
+- 每屏有效观测时间按真实扫描/可信时间戳规则保持单调：`frame` 行取 `t_ms + scan_offset_ms`，其余状态取 `t_ms`；按 `camera_frame` 排序后任一屏有效时间不得倒退（必须非递减且有限），否则整次输入以校验错误明确拒绝（CLI 退出码 2），不会产出倒置区间或负误差界。`fixed_rate` 同样校验解析后的有效时间。
 - 可选 `camera.scan_readout_ms` 为非负有限数；提供时，读数 `scan_offset_ms` 的绝对值不得超过它。
 - 观测行：`camera_frame` 为会话内唯一非负整数；`phone`、`desktop` 各为严格读数对象；`camera_duplicate=true` 表示相机重复帧，整行跳过首见处理并单独计数（两屏读数跳过数记为 `camera_duplicate_readings_skipped`）。输入行可按任意顺序给出，按 `camera_frame` 排序处理，行序下降次数记 `input_rows_reordered`。
 - 读数 `state`：`frame`、`unreadable`（无法辨识/模糊）、`occluded`（遮挡）、`absent`（源未生成/无内容）。`state="frame"` 时必须有 `frame`、`direction`、`event_edge`，可选 `scan_offset_ms`（有符号有限数，默认 0）与 `error_bound_ms`（非负有限数，默认 0）；其他状态禁止附带这些字段。
@@ -112,9 +113,9 @@ python -I desktop/dual_screen_latency.py desktop/tests/fixtures/dual-screen-synt
 
 ## 时间边界、误差与符号
 
-- 单屏首次可见时刻区间：若该屏此前有新鲜相机样本，下界为前一样本有效时刻减去其 `error_bound_ms`；否则以当前样本前推一个名义相机帧间隔作为估计下界（`phone_lower_bound_basis` / `desktop_lower_bound_basis` 标为 `previous_sample` 或 `nominal_interval_estimate`，名义间隔缺失时为 `unavailable`）。上界为当前相机时刻 + `scan_offset_ms` + `error_bound_ms`。`scan_offset_ms` 是对滚动快门/扫描相位的显式修正，`error_bound_ms` 是剩余模糊/相位误差界；`scan_readout_ms` 只作范围校验与记录。
-- 配对差值 `difference_ms = desktop_first_ms - phone_first_ms`（有符号 D−P）：正值表示电脑比手机晚出现同一源帧；异常负值保留并设置 `needs_review=true` 与 `review_hint` 提示先核验同步/配对/扫描相位，分组 `negative_difference_count`、`review_required` 与汇总同名字段一并提示。
-- 差值区间：`difference_lower_ms = D_lower - P_upper`，`difference_upper_ms = D_upper - P_lower`；`error_bound_ms` 为点估计到两端界的最大距离（保守误差界），`error_bounds_complete=false` 或任一对无界时不给等级。组级 `error_ms` 为所有有界配对误差界的最大值，`timing_resolution_ms` 为相机帧间隔。
+- 单屏首次可见时刻区间：只有 `absent` 或另一条已知源帧读数可证明目标帧此前未出现，并更新该屏的新鲜样本（已知 `first_visible`/保持/重现/乱序帧按其有效时刻与误差界记录；`absent` 以样本时刻、误差界 0 记录）。`occluded`、`unreadable` 与清单外 `unknown_frame` 不能收紧下界，也不会覆盖或推进新鲜样本。若该屏此前有可证明样本，下界为前一样本有效时刻减去其 `error_bound_ms`；否则以当前样本前推一个名义相机帧间隔作为估计下界（`phone_lower_bound_basis` / `desktop_lower_bound_basis` 标为 `previous_sample` 或 `nominal_interval_estimate`，名义间隔缺失时为 `unavailable`）。上界为当前相机时刻 + `scan_offset_ms` + `error_bound_ms`；区间必须满足下界不大于上界。`scan_offset_ms` 是对滚动快门/扫描相位的显式修正，`error_bound_ms` 是剩余模糊/相位误差界；`scan_readout_ms` 只作范围校验与记录。
+- 配对差值 `difference_ms = desktop_first_ms - phone_first_ms`（有符号 D−P）：正值表示电脑比手机晚出现同一源帧；负值仍保留在值列表、分母与分位数中，并设置 `needs_review=true` 与 `review_hint`。逐对附加 `crosses_zero`（有界且 `difference_lower_ms < 0`）与 `negative_class`：`outside_uncertainty`（负差点且区间整体小于 0）、`scan_boundary_within_uncertainty`（负差点但区间包含 0，仅落在扫描/误差不确定性内的轻微边界）、`unbounded`（负差但边界不完整）或 `null`。
+- 差值区间：`difference_lower_ms = D_lower - P_upper`，`difference_upper_ms = D_upper - P_lower`；`error_bound_ms` 为点估计到两端界的最大距离（保守误差界），有界时必须满足 `difference_lower_ms <= difference_upper_ms` 且 `error_bound_ms >= 0`，否则作为无效时间界拒绝。`error_bounds_complete=false` 或任一对无界时不给等级。组级 `error_ms` 为所有有界配对误差界的最大值，`timing_resolution_ms` 为相机帧间隔。
 
 ## LAT-05 评级
 
@@ -127,39 +128,41 @@ python -I desktop/dual_screen_latency.py desktop/tests/fixtures/dual-screen-synt
 | `acceptable` | 可接受 | 55 ms | 80 ms |
 | `needs_optimization` | 需优化 | 未满足可接受等级的任一上限，`exceeded` 报告 `p50_ms` / `p95_ms` 超出项 | 同左 |
 
-样本不足、采集不可比或缺失指标时 `grade.status="ungraded"`、`level=null`、`label="证据不足"`，`reasons` 明确列出：`insufficient_samples`（<40 对）、`incomplete_timing_bounds`、`camera_timing_unknown`、`camera_rate_below_120fps`。不同组、不同会话、不同阶段的分位数绝不合并；`summary` 只汇总计数与可配对率，不输出合并 P50/P95。LAT-05 为待校准工程目标，分级不等于 #6/#7 验收。
+- 阈值比较始终使用未舍入的精确 P50/P95（由未舍入配对差值计算）；6 位小数舍入仅用于输出字段，因此恰好略高于上限的值不会因四舍五入被评到更高等级。
+- 负差与跨零采用保守、文档化规则：只要组内存在负差点或跨零区间就不评级并给出明确原因，绝不直接报优秀。`negative_outside_uncertainty_count > 0` 给 `unexplained_negative_difference`；`negative_within_uncertainty_count > 0` 给 `negative_within_scan_uncertainty`（仅跨度在不确定性内的轻微扫描边界，仍需复核）；`positive_zero_crossing_count > 0`（正点估计但区间下界小于 0）给 `interval_crosses_zero`。上述负差/跨零值仍留在分位数和分母中，不删除样本。
+- 样本不足、采集不可比或缺失指标时 `grade.status="ungraded"`、`level=null`、`label="证据不足"`，`reasons` 明确列出：`insufficient_samples`（<40 对）、`incomplete_timing_bounds`、`camera_timing_unknown`、`camera_rate_below_120fps`、`unexplained_negative_difference`、`negative_within_scan_uncertainty`、`interval_crosses_zero`。不同组、不同会话、不同阶段的分位数绝不合并；`summary` 只汇总计数与可配对率，不输出合并 P50/P95。LAT-05 为待校准工程目标，分级不等于 #6/#7 验收。
 
 ## 输出 schema · `touchweave.dual_screen.report.v1`
 
 - 顶层：`schema`、`evidence`、`camera_evidence_declared`、`synthetic`、`thresholds_applied=true`、`threshold_basis`、`min_paired_samples_per_group=40`、`denominator_basis`、`error_bound_basis`、`source`（帧条常量、阶段表、`known_frames` 元数据）、`camera`、`summary`、`sessions`、`notes`。
-- `summary`：会话/分组数量、已评级/未评级组数、`raw_observation_count`、`raw_reading_count`、`raw_denominator`、`paired_count`、`unpaired_count`、`pairable_rate`、负差计数与 `review_required`、相机重复帧/跳过读数、采集缺口、输入行倒序、回绕次数、身份不一致帧数、缺号计数、`dispositions` 合计。`raw_observation_count` 含相机重复行；`raw_reading_count=2*raw_observation_count`。
+- `summary`：会话/分组数量、已评级/未评级组数、`raw_observation_count`、`raw_reading_count`、`raw_denominator`、`paired_count`、`unpaired_count`、`pairable_rate`、负差计数（`negative_difference_count`/`negative_outside_uncertainty_count`/`negative_within_uncertainty_count`）、`zero_crossing_count` 与 `review_required`、相机重复帧/跳过读数、采集缺口、输入行倒序、回绕次数、身份不一致帧数、缺号计数、`dispositions` 合计。`raw_observation_count` 含相机重复行；`raw_reading_count=2*raw_observation_count`。
 - `sessions[]`：会话范围、首末相机帧、`capture_gap_frames`/`capture_gap_runs`、`input_rows_reordered`、`camera_duplicate_frames`/`camera_duplicate_readings_skipped`、`wrap_transitions`、`identity_mismatch_frames`/`identity_mismatch_details`、每屏 `dispositions`、`pairing_groups[]`。
-- `pairing_groups[]`：`direction`、`event_edge`、`phase`/`phase_label`、`raw_denominator`/`raw_denominator_basis`、`paired_count`、`unpaired_count`、`pairable_rate`、`unpaired_by_reason`、`source_seq_min/max`、`missing_source_frames_in_gaps`/`source_gap_count`、`stats_ms`（min/P50/P95/max）、`error_ms`、`error_bounds_complete`、`timing_resolution_ms`、`negative_difference_count`、`review_required`、`grade`、逐对 `pairs[]`（源序号、两屏首见相机帧与有效时刻、有符号差、上下界、误差、界依据、`bounded`、`needs_review`、`review_hint`）与 `unpaired_frames[]`。
+- `pairing_groups[]`：`direction`、`event_edge`、`phase`/`phase_label`、`raw_denominator`/`raw_denominator_basis`、`paired_count`、`unpaired_count`、`pairable_rate`、`unpaired_by_reason`、`source_seq_min/max`、`missing_source_frames_in_gaps`/`source_gap_count`、`stats_ms`（min/P50/P95/max）、`error_ms`、`error_bounds_complete`、`timing_resolution_ms`、`negative_difference_count`、`negative_outside_uncertainty_count`、`negative_within_uncertainty_count`、`zero_crossing_count`、`positive_zero_crossing_count`、`review_required`、`grade`、逐对 `pairs[]`（源序号、两屏首见相机帧与有效时刻、有符号差、上下界、误差、界依据、`bounded`、`crosses_zero`、`negative_class`、`needs_review`、`review_hint`）与 `unpaired_frames[]`。
 - `notes`：离线范围、缺号不填零、有符号 D−P、不跨组合并分位数、LAT-05 仅拟定目标、`#41` 实拍/硬件未验证/外部相机来源需外部核验等边界说明。
 - 排序确定：会话按 `(run_id, session_generation, device_id)`，分组按 `(direction, event_edge, 阶段顺序)`，配对/未配对按 `source_seq` 升序；浮点输出保留 6 位小数，零统一为 `0.0`；相同输入重复分析得到相同报告且不修改输入。
 
 ## 合成夹具与测试
 
 - 夹具 `desktop/tests/fixtures/dual-screen-synthetic.json`：`evidence="simulated"`，固定采样率 240 FPS（4.167 ms/格），三个会话：
-  - 会话 1（手机 A，`run_id=1/session_generation=1`）：48 个 60 Hz 源帧（阶段 `static`），电脑滞后 4 个相机帧；含源帧 18 两屏缺失（缺号 1，不填零）、15 手机遮挡后乱序、20 电脑遮挡、25 手机无法辨识、未知帧 9999、重复旧帧 33、相机重复行、采集缺口 1 帧、输入行倒序；47 个身份中 44 对可配（`pairable_rate=44/47≈0.936`），P50/P95/max 均约 16.67 ms，误差界约 ±4.17 ms，评级 `excellent / 优秀`。
+  - 会话 1（手机 A，`run_id=1/session_generation=1`）：48 个 60 Hz 源帧（阶段 `static`），电脑滞后 4 个相机帧；含源帧 18 两屏缺失（缺号 1，不填零）、15 手机遮挡后乱序、20 电脑遮挡、25 手机无法辨识、未知帧 9999、重复旧帧 33、相机重复行、采集缺口 1 帧、输入行倒序；47 个身份中 44 对可配（`pairable_rate=44/47≈0.936`），P50/P95/max 均约 16.67 ms。按遮挡不收紧下界规则，遮挡/无法辨识空档使 `error_ms=20.833333`，其中 1 对区间跨零（`zero_crossing_count=1`），因此该组保守地 `ungraded / 证据不足`，原因 `interval_crosses_zero`（此前依赖遮挡覆盖 `last_sample` 的约 ±4.17 ms 误差和 `excellent` 判定已纠正）。
   - 会话 2（`run_id=2/session_generation=2`）：帧号 131070、131071、0..5 跨回绕，8 对均约 16.67 ms（`source_seq` 131070..131077），两屏各 1 次回绕，无乱序误判；因 8<40 明确 `ungraded / 证据不足`。
-  - 会话 3（设备 B，`run_id=3/session_generation=3`）：手机反向滞后 4 个相机帧，4 对均为 -16.67 ms，保留负差并全部标记 `needs_review`，因 4<40 不给等级；与其它会话/设备不混配。
-- 汇总：原始分母 59、可配 56（`pairable_rate≈0.949`）、未配对 3、负差 4、缺号 1、相机重复 1 行（跳过 2 读数）、采集缺口 1、输入行倒序 1、回绕 2、身份不一致 0；已评级 1 组、未评级 2 组。夹具数据只用于回归。
+  - 会话 3（设备 B，`run_id=3/session_generation=3`）：手机反向滞后 4 个相机帧，4 对均为 -16.67 ms，保留负差并全部标记 `needs_review`、`negative_class=outside_uncertainty`；因 4<40 且存在未解释负差，`ungraded`，原因 `insufficient_samples`、`unexplained_negative_difference`；与其它会话/设备不混配。
+- 汇总：原始分母 59、可配 56（`pairable_rate≈0.949`）、未配对 3、负差 4（全部不确定性外）、跨零 5、缺号 1、相机重复 1 行（跳过 2 读数）、采集缺口 1、输入行倒序 1、回绕 2、身份不一致 0；已评级 0 组、未评级 3 组。夹具数据只用于回归。
 
 ### 命令与结果
 
 ```text
 python -I -m unittest discover -s desktop/tests -p "test_dual_screen_latency.py"
-Ran 20 tests in 0.749s
+Ran 30 tests in 0.8s
 OK
 
 python -I -m unittest discover -s desktop/tests -p "test_*.py"
-Ran 73 tests in 3.559s
+Ran 111 tests in 3.5s
 OK
 
 python -I desktop/dual_screen_latency.py desktop/tests/fixtures/dual-screen-synthetic.json --format markdown
 （输出含 raw_denominator: 59、paired_count: 56、pairable_rate: 0.949153、
-grade: graded excellent (优秀)、grade: ungraded none (证据不足)）
+grade: ungraded none (证据不足) 及 interval_crosses_zero / unexplained_negative_difference 原因）
 ```
 
 ### 覆盖场景
@@ -168,13 +171,15 @@ grade: graded excellent (优秀)、grade: ungraded none (证据不足)）
 |---|---|---|
 | T60 基本时差 | 240 FPS 固定采样，4 格差 48 对 → 16.666667 ms，误差 4.166667 ms | 通过 |
 | 可信逐帧时间戳 | `per_frame` 严格递增 `t_ms`，差值/分辨率按时间戳计算 | 通过 |
+| 有效时间单调 | `per_frame`/`fixed_rate` + `scan_offset_ms` 令有效时间倒退时明确拒绝，保证区间有序与非负误差 | 通过 |
 | 扫描相位/误差界 | `scan_offset_ms` 修正、`error_bound_ms` 扩界、区间上下界与组误差可复核；`scan_readout_ms` 越界拒绝 | 通过 |
+| 遮挡下界 | `occluded`/`unreadable`/`unknown_frame` 不收紧下界；`absent` 与不同已知源帧可收紧；逐帧遮挡覆盖不再缩小误差界 | 通过 |
 | 重复/重现/乱序 | `repeat_hold`、`repeat_reappearance`、`out_of_order` 分列；首见只计一次，不重复配对 | 通过 |
 | 开关界与回绕 | 帧号 131071→0 正确解回绕、跨回绕可配、第二屏跨回绕后起始对齐、回绕与乱序不混淆 | 通过 |
 | 边界隔离 | 运行/会话代次/设备/方向/变色边沿切换不跨组配对；重复会话范围拒绝 | 通过 |
 | 缺帧与失败分类 | `absent`/`occluded`/`unreadable`/`unknown_frame`/`capture_gap`/缺号计数；`phone_only`/`desktop_only` 留在分母；缺号不填零 | 通过 |
-| 负差与复核 | 有符号 D−P 负值保留、逐对 `needs_review`/提示、组与汇总复核标记 | 通过 |
-| 评级与样本不足 | 40 对门槛（39 对未评级）、LAT-05 三档同时满足的最高等级、需优化超出项、低帧率/界不完整未评级且理由明确 | 通过 |
+| 负差、跨零与复核 | 负值保留在分位数/分母；不确定性外负差、不确定性内轻微扫描边界、正点估计跨零分别显式分类且不评级；正常成功样本仍可评级 | 通过 |
+| 评级与样本不足 | 40 对门槛（39 对未评级）、未舍入精确阈值判定（舍入仅输出）、LAT-05 三档同时满足的最高等级、需优化超出项、低帧率/界不完整未评级且理由明确 | 通过 |
 | 严格校验与确定性 | 错误 schema/字段/类型/枚举/单位/时基/时间倒退/重复相机帧/冲突方向/越界均拒绝；重复分析同输出且不改输入 | 通过 |
 | CLI 与 motion 复用 | JSON/Markdown/`--out`、退出码 0/2、UTF-8 输出；17 位帧条与 6 阶段常量与 `motion.html` 一致 | 通过 |
 

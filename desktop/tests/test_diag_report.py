@@ -516,9 +516,15 @@ class PresentMonImportTest(unittest.TestCase):
             },
         )
         self.assertEqual(out_of_window["rows"]["outside_window"], 1)
-        self.assertEqual(out_of_window["rows"]["matched"], 2)
-        self.assertGreaterEqual(out_of_window["window"]["non_monotonic_rows"], 1)
+        self.assertEqual(out_of_window["rows"]["matched"], 1)
+        self.assertEqual(out_of_window["window"]["non_monotonic_rows"], 1)
         self.assertTrue(out_of_window["window"]["applied"])
+        self.assertEqual(
+            out_of_window["sections"]["submit_to_display_wait"]["samples"], 1
+        )
+        self.assertEqual(
+            out_of_window["sections"]["submit_to_display_wait"]["max_ms"], 8.0
+        )
 
         all_skewed = diag_report.analyze_presentmon(
             encode_csv([pm_row(qpc_ms="9000"), pm_row(qpc_ms="9500")]),
@@ -1758,6 +1764,528 @@ class SamplerTest(unittest.TestCase):
                 ),
                 2,
             )
+
+
+class ReviewBoundaryFixTest(unittest.TestCase):
+    def _measured_csv(self):
+        return encode_csv(
+            [
+                pm_row(qpc_ms="1100", until_displayed="8.0"),
+                pm_row(qpc_ms="1200", until_displayed="9.0"),
+            ],
+            bom=True,
+        )
+
+    def test_same_window_aggregate_requires_trace_window_program_samples(self):
+        # Only the recent 240-sample session ring exists: not the trace window.
+        recent_only = make_collection()
+        recent_only.pop("trace")
+        report = diag_report.build_report(
+            recent_only, presentmon_csv=self._measured_csv()
+        )
+        self.assertEqual(report["program"]["latency_source"], "recent_metrics")
+        self.assertEqual(report["program"]["status"], "measured")
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
+        self.assertEqual(
+            report["correlation"]["reason"], "program_recent_ring_only"
+        )
+        self.assertFalse(report["correlation"]["per_frame_pairing"])
+
+        # No program-side latency samples at all.
+        no_program = make_collection()
+        no_program.pop("trace")
+        no_program["metrics_polls"] = []
+        report = diag_report.build_report(
+            no_program, presentmon_csv=self._measured_csv()
+        )
+        self.assertEqual(report["program"]["status"], "not_measured")
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
+        self.assertEqual(report["correlation"]["reason"], "program_not_measured")
+
+        # A trace window whose latency block has zero samples cannot borrow
+        # samples from the recent ring.
+        empty_trace = make_collection()
+        empty_trace["trace"]["stopped"]["latency"] = make_latency_with(0)
+        empty_trace["trace"]["started"]["latency"] = make_latency_with(0)
+        empty_trace["metrics_polls"][0]["data"]["latency"] = make_latency_with(240)
+        report = diag_report.build_report(
+            empty_trace, presentmon_csv=self._measured_csv()
+        )
+        self.assertEqual(report["program"]["latency_source"], "trace_window")
+        self.assertEqual(report["program"]["status"], "not_measured")
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
+        self.assertEqual(report["correlation"]["reason"], "program_not_measured")
+
+    def test_non_monotonic_time_rows_are_counted_and_excluded_from_quantiles(self):
+        rows = [
+            pm_row(qpc_ms="1100", until_displayed="8.0"),
+            pm_row(qpc_ms="1050", until_displayed="99.0"),
+            pm_row(qpc_ms="1200", until_displayed="10.0"),
+        ]
+        section = diag_report.analyze_presentmon(
+            encode_csv(rows),
+            target_instance=INSTANCE,
+            window={
+                "qpc_started_us": WINDOW_QPC_START_US,
+                "qpc_stopped_us": WINDOW_QPC_STOP_US,
+            },
+        )
+        self.assertEqual(section["window"]["non_monotonic_rows"], 1)
+        self.assertEqual(section["rows"]["matched"], 2)
+        self.assertEqual(section["rows"]["outside_window"], 0)
+        wait = section["sections"]["submit_to_display_wait"]
+        self.assertEqual(wait["samples"], 2)
+        self.assertEqual(wait["min_ms"], 8.0)
+        self.assertEqual(wait["max_ms"], 10.0)
+        self.assertNotIn(99.0, [wait["min_ms"], wait["p50_ms"], wait["p95_ms"], wait["max_ms"]])
+
+        # An outside-window row does not make an in-window row look backward.
+        skewed = [
+            pm_row(qpc_ms="9000", until_displayed="77.0"),
+            pm_row(qpc_ms="1100", until_displayed="8.0"),
+            pm_row(qpc_ms="1050", until_displayed="99.0"),
+        ]
+        section = diag_report.analyze_presentmon(
+            encode_csv(skewed),
+            target_instance=INSTANCE,
+            window={
+                "qpc_started_us": WINDOW_QPC_START_US,
+                "qpc_stopped_us": WINDOW_QPC_STOP_US,
+            },
+        )
+        self.assertEqual(section["rows"]["outside_window"], 1)
+        self.assertEqual(section["window"]["non_monotonic_rows"], 1)
+        self.assertEqual(section["rows"]["matched"], 1)
+        wait = section["sections"]["submit_to_display_wait"]
+        self.assertEqual(wait["samples"], 1)
+        self.assertEqual(wait["max_ms"], 8.0)
+
+        all_backward = diag_report.analyze_presentmon(
+            encode_csv([
+                pm_row(qpc_ms="1100", until_displayed="8.0"),
+                pm_row(qpc_ms="1050", until_displayed="9.0"),
+            ]),
+            target_instance=INSTANCE,
+            window={
+                "qpc_started_us": WINDOW_QPC_START_US,
+                "qpc_stopped_us": WINDOW_QPC_STOP_US,
+            },
+        )
+        self.assertEqual(all_backward["status"], "measured")
+        self.assertEqual(all_backward["window"]["non_monotonic_rows"], 1)
+        self.assertEqual(all_backward["rows"]["matched"], 1)
+        self.assertEqual(
+            all_backward["sections"]["submit_to_display_wait"]["samples"], 1
+        )
+        self.assertEqual(
+            all_backward["sections"]["submit_to_display_wait"]["max_ms"], 8.0
+        )
+
+    def test_undisplayed_rows_are_excluded_from_display_metrics_only(self):
+        rows = [
+            pm_row(
+                qpc_ms="1100",
+                until_displayed="8.0",
+                displayed_time="16.6",
+                between_display_change="16.7",
+                display_latency="20.0",
+                in_present_api="1.2",
+                between_presents="16.6",
+                render_present_latency="2.5",
+            ),
+            pm_row(
+                qpc_ms="1200",
+                until_displayed="99.0",
+                displayed_time="NA",
+                between_display_change="88.0",
+                display_latency="77.0",
+                in_present_api="0.8",
+                between_presents="50.0",
+                render_present_latency="2.0",
+            ),
+            pm_row(
+                qpc_ms="1300",
+                until_displayed="10.0",
+                displayed_time="16.8",
+                between_display_change="16.9",
+                display_latency="21.0",
+                in_present_api="1.0",
+                between_presents="16.8",
+                render_present_latency="2.2",
+            ),
+        ]
+        section = diag_report.analyze_presentmon(
+            encode_csv(rows),
+            target_instance=INSTANCE,
+            window={
+                "qpc_started_us": WINDOW_QPC_START_US,
+                "qpc_stopped_us": WINDOW_QPC_STOP_US,
+            },
+        )
+        self.assertEqual(section["rows"]["matched"], 3)
+        sections = section["sections"]
+        for name in (
+            "submit_to_display_wait",
+            "display_duration",
+            "display_change_interval",
+            "display_latency",
+        ):
+            metric = sections[name]
+            self.assertEqual(metric["samples"], 2, name)
+            self.assertEqual(metric["missing"]["not_displayed"], 1, name)
+            values = [metric["min_ms"], metric["p50_ms"], metric["p95_ms"], metric["max_ms"]]
+            for forbidden in (77.0, 88.0, 99.0):
+                self.assertNotIn(forbidden, values, name)
+        self.assertEqual(sections["submit_to_display_wait"]["max_ms"], 10.0)
+        self.assertEqual(sections["display_latency"]["max_ms"], 21.0)
+        self.assertEqual(sections["present_api_duration"]["samples"], 3)
+        self.assertEqual(sections["present_api_duration"]["min_ms"], 0.8)
+        self.assertEqual(sections["between_presents"]["samples"], 3)
+        self.assertEqual(sections["between_presents"]["max_ms"], 50.0)
+        self.assertEqual(sections["gpu_completion_wait"]["samples"], 3)
+        self.assertEqual(sections["gpu_completion_wait"]["min_ms"], 2.0)
+        self.assertEqual(sections["undisplayed"]["status"], "measured")
+        self.assertEqual(sections["undisplayed"]["rows"], 1)
+        self.assertEqual(sections["undisplayed"]["denominator_rows"], 3)
+        self.assertAlmostEqual(sections["undisplayed"]["ratio"], 1.0 / 3.0, places=6)
+
+    def test_all_missing_displayed_time_leaves_undisplayed_unmeasured(self):
+        rows = [
+            pm_row(qpc_ms="1100", displayed_time="", until_displayed="99.0"),
+            pm_row(qpc_ms="1200", displayed_time="bogus", until_displayed="98.0"),
+        ]
+        section = diag_report.analyze_presentmon(
+            encode_csv(rows),
+            target_instance=INSTANCE,
+            window={
+                "qpc_started_us": WINDOW_QPC_START_US,
+                "qpc_stopped_us": WINDOW_QPC_STOP_US,
+            },
+        )
+        sections = section["sections"]
+        undisplayed = sections["undisplayed"]
+        self.assertNotEqual(undisplayed["status"], "measured")
+        self.assertEqual(undisplayed["status"], "not_measured")
+        self.assertIsNone(undisplayed["ratio"])
+        self.assertEqual(undisplayed["denominator_rows"], 0)
+        self.assertEqual(undisplayed["reason"], "no_valid_displayed_time")
+        wait = sections["submit_to_display_wait"]
+        self.assertEqual(wait["samples"], 0)
+        self.assertEqual(wait["missing"]["not_displayed"], 2)
+        self.assertEqual(wait["status"], "not_measured")
+        self.assertEqual(sections["present_api_duration"]["samples"], 2)
+
+    def test_all_not_displayed_is_measured_as_full_ratio(self):
+        rows = [
+            pm_row(qpc_ms="1100", displayed_time="NA", until_displayed="NA"),
+            pm_row(qpc_ms="1200", displayed_time="N/A", until_displayed="NA"),
+        ]
+        section = diag_report.analyze_presentmon(
+            encode_csv(rows),
+            target_instance=INSTANCE,
+            window={
+                "qpc_started_us": WINDOW_QPC_START_US,
+                "qpc_stopped_us": WINDOW_QPC_STOP_US,
+            },
+        )
+        undisplayed = section["sections"]["undisplayed"]
+        self.assertEqual(undisplayed["status"], "measured")
+        self.assertEqual(undisplayed["rows"], 2)
+        self.assertEqual(undisplayed["denominator_rows"], 2)
+        self.assertEqual(undisplayed["ratio"], 1.0)
+        self.assertEqual(section["sections"]["submit_to_display_wait"]["samples"], 0)
+        self.assertEqual(
+            section["sections"]["submit_to_display_wait"]["missing"]["not_displayed"], 2
+        )
+
+    def test_sample_presentmon_csv_path_is_owned_unique_and_never_unlinks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pm_exe = root / "PresentMon.exe"
+            pm_exe.write_bytes(b"x")
+            session = "sess0123456789abcdefghij-1"
+            self.assertGreater(len(session), 24)
+            legacy_name = "presentmon-%s.csv" % session[:24]
+            sentinel = root / legacy_name
+            sentinel.write_text("USER-FILE-SENTINEL", encoding="utf-8")
+            launched = []
+            csv_data = encode_csv([pm_row(qpc_ms="1100")], bom=True)
+
+            def fake_popen(argv, **kwargs):
+                if "--process_id" in argv:
+                    launched.append(list(argv))
+                    return FakeProcess(argv, write_csv=csv_data, exit_code=0)
+                raise AssertionError("attach mode must not launch the GUI")
+
+            clock = FakeClock()
+            runner = FakeRunner()
+            collection = diag_report.collect(
+                "TouchWeave-M0-test.exe",
+                session=session,
+                attach=True,
+                duration=0.2,
+                poll_interval=0.1,
+                wait_ready=1.0,
+                startup_timeout=1.0,
+                presentmon_exe=str(pm_exe),
+                presentmon_dir=str(root),
+                out_path=root / "collection.json",
+                runner=runner,
+                popen=fake_popen,
+                sleep=clock.sleep,
+                clock=clock.monotonic,
+                wall_ms=lambda: WINDOW_START_MS + int((clock.t - 1000.0) * 1000),
+            )
+            self.assertEqual(len(launched), 1)
+            argv = launched[0]
+            output_file = Path(argv[argv.index("--output_file") + 1])
+            self.assertNotEqual(output_file, sentinel)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "USER-FILE-SENTINEL")
+            self.assertTrue(output_file.exists())
+            self.assertEqual(collection["presentmon"]["state"], "captured")
+            self.assertNotIn(str(root), (root / "collection.json").read_text(encoding="utf-8"))
+
+            # Two sessions sharing the old 24-character prefix must not collide
+            # or delete the first run's CSV.
+            records = []
+            outputs = []
+            for suffix, qpc_ms, until in (("2", "1200", "9.0"), ("3", "1300", "10.0")):
+                sess = "sess0123456789abcdefghij-" + suffix
+                data = encode_csv(
+                    [pm_row(qpc_ms=qpc_ms, until_displayed=until)], bom=True
+                )
+
+                def popen(argv, _data=data, **kwargs):
+                    if "--process_id" in argv:
+                        records.append(list(argv))
+                        return FakeProcess(argv, write_csv=_data, exit_code=0)
+                    raise AssertionError("attach mode must not launch the GUI")
+
+                clock = FakeClock()
+                diag_report.collect(
+                    "TouchWeave-M0-test.exe",
+                    session=sess,
+                    attach=True,
+                    duration=0.2,
+                    poll_interval=0.1,
+                    wait_ready=1.0,
+                    startup_timeout=1.0,
+                    presentmon_exe=str(pm_exe),
+                    presentmon_dir=str(root),
+                    out_path=root / ("collection-" + suffix + ".json"),
+                    runner=FakeRunner(),
+                    popen=popen,
+                    sleep=clock.sleep,
+                    clock=clock.monotonic,
+                    wall_ms=lambda: WINDOW_START_MS
+                    + int((clock.t - 1000.0) * 1000),
+                )
+                out_arg = records[-1][records[-1].index("--output_file") + 1]
+                outputs.append(Path(out_arg))
+            self.assertNotEqual(outputs[0], outputs[1])
+            self.assertNotEqual(outputs[0], sentinel)
+            self.assertNotEqual(outputs[1], sentinel)
+            self.assertIn("9.0", outputs[0].read_text(encoding="utf-8"))
+            self.assertIn("10.0", outputs[1].read_text(encoding="utf-8"))
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "USER-FILE-SENTINEL")
+
+    def test_instance_consistency_requires_valid_matching_start_id(self):
+        missing_start = dict(INSTANCE)
+        missing_start.pop("start_id")
+        collection = make_collection(instance=dict(missing_start))
+        status = make_status(instance=dict(missing_start))
+        collection["status_before"] = status
+        collection["status_after"] = status
+        collection["metrics_polls"][0]["data"]["instance"] = dict(missing_start)
+        collection["trace"]["started"]["instance"] = dict(missing_start)
+        collection["trace"]["stopped"]["instance"] = dict(missing_start)
+        for sample in collection["trace"]["stopped"]["samples"]:
+            sample.pop("instance_id", None)
+        report = diag_report.build_report(
+            collection, presentmon_csv=self._measured_csv()
+        )
+        self.assertEqual(report["instance"]["pid"], 4321)
+        self.assertEqual(report["instance"]["start_id"], "unknown")
+        self.assertFalse(report["instance_tracking"]["consistent"])
+        self.assertEqual(
+            report["instance_tracking"]["reason"], "instance_start_id_unknown"
+        )
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
+        self.assertEqual(
+            report["correlation"]["reason"], "instance_start_id_unknown"
+        )
+
+        # A single unknown side (metrics instance or trace sample) is enough.
+        for mutation in ("metrics", "trace_sample"):
+            collection = make_collection()
+            if mutation == "metrics":
+                collection["metrics_polls"][0]["data"]["instance"] = dict(
+                    INSTANCE, start_id="unknown"
+                )
+            else:
+                collection["trace"]["stopped"]["samples"][0].pop("instance_id")
+            report = diag_report.build_report(
+                collection, presentmon_csv=self._measured_csv()
+            )
+            self.assertFalse(report["instance_tracking"]["consistent"], mutation)
+            self.assertEqual(
+                report["instance_tracking"]["reason"],
+                "instance_start_id_unknown",
+                mutation,
+            )
+            self.assertFalse(report["correlation"]["same_window_aggregate"])
+
+        # Same PID/name with a different valid start_id is a real mismatch.
+        collection = make_collection()
+        reused = dict(INSTANCE, start_id="4321-1700000000000001")
+        collection["status_after"] = make_status(instance=reused)
+        report = diag_report.build_report(collection)
+        self.assertFalse(report["instance_tracking"]["consistent"])
+        self.assertEqual(report["instance_tracking"]["reason"], "instance_mismatch")
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
+        self.assertEqual(report["correlation"]["reason"], "instance_mismatch")
+
+        # A lone expected instance with no observed side cannot confirm itself.
+        lone = diag_report.build_report({"instance": dict(INSTANCE)})
+        self.assertFalse(lone["instance_tracking"]["consistent"])
+        self.assertEqual(
+            lone["instance_tracking"]["reason"], "instance_start_id_unknown"
+        )
+
+    def _both_time_headers(self):
+        return PM_HEADERS + ["CPUStartDateTime"]
+
+    def _datetime_text(self, ms):
+        from datetime import datetime
+
+        return datetime.fromtimestamp(ms / 1000.0).isoformat(sep=" ")
+
+    def _both_time_rows(self, rows):
+        headers = self._both_time_headers()
+        for row, offset in zip(rows, (100, 500)):
+            row["CPUStartDateTime"] = self._datetime_text(
+                WINDOW_START_MS + offset
+            )
+        return encode_csv(rows, bom=True, headers=headers)
+
+    def _no_qpc_collection(self):
+        collection = make_collection()
+        collection["window"]["qpc_started_us"] = None
+        collection["window"]["qpc_stopped_us"] = None
+        del collection["trace"]["started"]["started_qpc_us"]
+        del collection["trace"]["stopped"]["started_qpc_us"]
+        del collection["trace"]["stopped"]["stopped_qpc_us"]
+        return collection
+
+    def test_both_time_columns_fall_back_to_datetime_when_qpc_bounds_missing(self):
+        collection = self._no_qpc_collection()
+        csv_bytes = self._both_time_rows(
+            [
+                pm_row(qpc_ms="999999", until_displayed="8.0"),
+                pm_row(qpc_ms="999999", until_displayed="9.0"),
+            ]
+        )
+        report = diag_report.build_report(collection, presentmon_csv=csv_bytes)
+        presentmon = report["presentmon"]
+        self.assertEqual(presentmon["status"], "measured")
+        self.assertEqual(presentmon["rows"]["matched"], 2)
+        window = presentmon["window"]
+        self.assertEqual(window["column"], "CPUStartDateTime")
+        self.assertEqual(window["timebase"], "absolute_datetime")
+        self.assertTrue(window["applied"])
+        self.assertEqual(window["bounds"], [WINDOW_START_MS, WINDOW_END_MS])
+        self.assertEqual(
+            window.get("fallback_reason"), "window_qpc_bounds_unknown"
+        )
+        self.assertTrue(report["correlation"]["same_window_aggregate"])
+        self.assertIsNone(report["correlation"]["reason"])
+
+        # With valid QPC bounds, shared QPC remains the explicit priority.
+        qpc_report = diag_report.build_report(
+            make_collection(), presentmon_csv=csv_bytes
+        )
+        self.assertEqual(qpc_report["presentmon"]["window"]["column"], "CPUStartQPCTime")
+        self.assertEqual(qpc_report["presentmon"]["window"]["timebase"], "shared_qpc")
+        self.assertTrue(qpc_report["presentmon"]["window"]["applied"])
+
+    def test_both_time_columns_without_any_bounds_are_explicitly_unscoped(self):
+        collection = self._no_qpc_collection()
+        collection["window"]["started_at_ms"] = None
+        collection["window"]["ended_at_ms"] = None
+        for container in (
+            collection["trace"]["started"],
+            collection["trace"]["stopped"],
+        ):
+            for key in ("started_at_ms", "stopped_at_ms", "duration_ms"):
+                container.pop(key, None)
+        csv_bytes = self._both_time_rows([pm_row(qpc_ms="1100")])
+        report = diag_report.build_report(collection, presentmon_csv=csv_bytes)
+        window = report["presentmon"]["window"]
+        self.assertFalse(window["applied"])
+        self.assertTrue(window["reason"])
+        self.assertIn("bounds_unknown", window["reason"])
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
+        self.assertEqual(report["correlation"]["reason"], "timebase_unknown")
+
+    def test_explicit_start_ms_overrides_collection_meta_for_relative_csv(self):
+        heads = PM_HEADERS[:]
+        heads[heads.index("CPUStartQPCTime")] = "CPUStartTime"
+        rows = []
+        for relative_ms, until in (("100", "8.0"), ("500", "9.0")):
+            row = pm_row(qpc_ms="0", until_displayed=until)
+            row.pop("CPUStartQPCTime")
+            row["CPUStartTime"] = relative_ms
+            rows.append(row)
+        csv_bytes = encode_csv(rows, bom=True, headers=heads)
+        override_ms = WINDOW_START_MS + 800
+        report = diag_report.build_report(
+            make_collection(),
+            presentmon_csv=csv_bytes,
+            presentmon_start_ms=override_ms,
+        )
+        presentmon = report["presentmon"]
+        self.assertEqual(presentmon["status"], "measured")
+        self.assertEqual(presentmon["window"]["timebase"], "relative_to_capture_start")
+        self.assertEqual(presentmon["window"]["unit"], "wall_ms")
+        self.assertTrue(presentmon["window"]["applied"])
+        self.assertEqual(presentmon["window"]["bounds"], [WINDOW_START_MS, WINDOW_END_MS])
+        self.assertEqual(presentmon["rows"]["outside_window"], 1)
+        self.assertEqual(presentmon["rows"]["matched"], 1)
+
+    def test_explicit_start_override_conflicts_are_reported_not_ignored(self):
+        # Both explicit anchors supplied together.
+        heads = PM_HEADERS[:]
+        heads[heads.index("CPUStartQPCTime")] = "CPUStartTime"
+        row = pm_row(qpc_ms="0")
+        row.pop("CPUStartQPCTime")
+        row["CPUStartTime"] = "100"
+        csv_bytes = encode_csv([row], bom=True, headers=heads)
+        report = diag_report.build_report(
+            make_collection(),
+            presentmon_csv=csv_bytes,
+            presentmon_start_ms=WINDOW_START_MS,
+            presentmon_start_qpc_us=WINDOW_QPC_START_US,
+        )
+        self.assertEqual(report["presentmon"]["status"], "not_measured")
+        self.assertEqual(
+            report["presentmon"]["reason"], "conflicting_start_overrides"
+        )
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
+
+        # Explicit start-ms cannot be silently ignored for an absolute column.
+        collection = self._no_qpc_collection()
+        datetime_csv = self._both_time_rows([pm_row(qpc_ms="1100")])
+        report = diag_report.build_report(
+            collection,
+            presentmon_csv=datetime_csv,
+            presentmon_start_ms=WINDOW_START_MS,
+        )
+        self.assertEqual(report["presentmon"]["status"], "not_measured")
+        self.assertEqual(
+            report["presentmon"]["reason"],
+            "presentmon_start_ms_conflicts_with_time_column",
+        )
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
 
 
 if __name__ == "__main__":

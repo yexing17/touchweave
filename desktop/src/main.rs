@@ -302,6 +302,114 @@ fn can_take_over(
 ) -> bool {
     frame_shown && focused && !stop && !frozen && !has_error && settled
 }
+fn residual_select_guard(switch: &experiment::SwitchController) -> Result<(), diag::CmdError> {
+    if switch.residual_blocked() {
+        Err(diag::CmdError::new(
+            "residual_check_required",
+            "confirm that the phone has no residual contacts before selecting or reopening",
+        ))
+    } else {
+        Ok(())
+    }
+}
+fn fullscreen_label(fullscreen: bool) -> &'static str {
+    if fullscreen {
+        "退出全屏"
+    } else {
+        "全屏"
+    }
+}
+fn toggle_fullscreen(fullscreen: &mut bool, ctx: &egui::Context) {
+    *fullscreen = !*fullscreen;
+    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(*fullscreen));
+}
+fn fullscreen_button(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    fullscreen: &mut bool,
+) -> egui::Response {
+    let response = ui.button(fullscreen_label(*fullscreen));
+    if response.clicked() {
+        toggle_fullscreen(fullscreen, ctx);
+    }
+    response
+}
+#[derive(Debug, PartialEq, Eq)]
+enum StartupSnapshotOutcome {
+    Ignored,
+    Waiting,
+    CandidateReady {
+        active: experiment::ExperimentConfig,
+    },
+    FallbackReady {
+        reason: String,
+    },
+    OpeningFailedFallback {
+        reason: String,
+    },
+    OpeningFailedFinal {
+        error: String,
+    },
+    FallbackFailedFinal {
+        reason: String,
+        error: String,
+    },
+}
+fn handle_startup_snapshot(
+    switch: &mut experiment::SwitchController,
+    snapshot: Option<(u64, Option<String>)>,
+) -> StartupSnapshotOutcome {
+    let Some((count, error)) = snapshot else {
+        return StartupSnapshotOutcome::Waiting;
+    };
+    match switch.phase().clone() {
+        experiment::Phase::Opening { token, .. } => {
+            // An error on the same snapshot always wins over a positive count:
+            // a disconnected/stale configuration must never be declared the
+            // new stable configuration just because some frames existed.
+            if let Some(error) = error {
+                return match switch.failed(token, error) {
+                    experiment::FailureOutcome::Fallback { reason, .. } => {
+                        StartupSnapshotOutcome::OpeningFailedFallback { reason }
+                    }
+                    experiment::FailureOutcome::Final { error, .. } => {
+                        StartupSnapshotOutcome::OpeningFailedFinal { error }
+                    }
+                    experiment::FailureOutcome::Ignored => StartupSnapshotOutcome::Ignored,
+                };
+            }
+            if count > 0 {
+                return match switch.ready(token) {
+                    experiment::ReadyOutcome::Candidate { active, .. } => {
+                        StartupSnapshotOutcome::CandidateReady { active }
+                    }
+                    _ => StartupSnapshotOutcome::Ignored,
+                };
+            }
+            StartupSnapshotOutcome::Waiting
+        }
+        experiment::Phase::Fallback { token, reason } => {
+            if let Some(error) = error {
+                return match switch.failed(token, error) {
+                    experiment::FailureOutcome::Final { error, .. } => {
+                        StartupSnapshotOutcome::FallbackFailedFinal { reason, error }
+                    }
+                    _ => StartupSnapshotOutcome::Ignored,
+                };
+            }
+            if count > 0 {
+                return match switch.ready(token) {
+                    experiment::ReadyOutcome::Fallback { reason, .. } => {
+                        StartupSnapshotOutcome::FallbackReady { reason }
+                    }
+                    _ => StartupSnapshotOutcome::Ignored,
+                };
+            }
+            StartupSnapshotOutcome::Waiting
+        }
+        _ => StartupSnapshotOutcome::Ignored,
+    }
+}
 fn primary(label: &str) -> Button<'_> {
     Button::new(RichText::new(label).color(Color32::WHITE).strong())
         .fill(BLUE)
@@ -575,14 +683,19 @@ impl Desktop {
         ctx.request_repaint_after(Duration::from_millis(500));
     }
     fn select(&mut self, ctx: &egui::Context, d: Option<adb::Device>) {
-        self.select_with_resolution(ctx, d, None);
+        let _ = self.select_with_resolution(ctx, d, None);
     }
     fn select_with_resolution(
         &mut self,
         ctx: &egui::Context,
         d: Option<adb::Device>,
         resolution: Option<VideoResolution>,
-    ) {
+    ) -> bool {
+        if self.switch.residual_blocked() {
+            self.note = "请先确认手机残留触点检查并返回设备列表，再重新选择设备。".to_owned();
+            ctx.request_repaint();
+            return false;
+        }
         self.stop();
         if let Some(s) = &self.session {
             self.draining.push(s.watch());
@@ -656,6 +769,7 @@ impl Desktop {
         ));
         self.draining.retain(|watch| !watch.fully_finished());
         ctx.request_repaint();
+        true
     }
     fn stop(&mut self) {
         self.alt.stop();
@@ -690,7 +804,58 @@ impl Desktop {
         self.draining.retain(|watch| !watch.fully_finished());
         paint::VideoPaint::clear(&self.state);
     }
+    fn confirm_residual_check(&mut self, ctx: &egui::Context) {
+        if !self.switch.residual_blocked() {
+            return;
+        }
+        self.stop();
+        if let Some(session) = self.session.take() {
+            self.draining.push(session.watch());
+        }
+        if let Some(watch) = self.switch_cleanup.take() {
+            self.draining.push(watch);
+        }
+        self.switch.abort();
+        self.switch.acknowledge_residual();
+        self.switch_note.clear();
+        self.switch_panel = false;
+        self.switch_preview_grace = false;
+        self.note.clear();
+        self.target = None;
+        self.frame = None;
+        self.frame_seq = 0;
+        self.frozen = false;
+        paint::VideoPaint::clear(&self.state);
+        ctx.request_repaint();
+    }
+    fn residual_warning_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(warning) = self.switch.residual_warning().map(str::to_owned) else {
+            return;
+        };
+        let mut confirm = false;
+        card().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.strong("手机残留触点检查未确认");
+            ui.label(RichText::new(format!("切换收尾出错：{warning}")).color(Color32::DARK_RED));
+            ui.label(
+                RichText::new(
+                    "未确认前不能重新选择设备、重开或接管；请先检查手机确实没有残留触点。",
+                )
+                .color(MUTED),
+            );
+            if ui.button("已检查手机，确认返回设备列表").clicked() {
+                confirm = true;
+            }
+        });
+        if confirm {
+            self.confirm_residual_check(ctx);
+        }
+    }
     fn request_experiment(&mut self, ctx: &egui::Context, candidate: experiment::ExperimentConfig) {
+        if self.switch.residual_blocked() {
+            self.switch_note = "存在未确认的手机残留触点检查，请先确认后再切换配置。".to_owned();
+            return;
+        }
         if self.session.is_none() && !self.switch.is_switching() {
             return;
         }
@@ -764,6 +929,10 @@ impl Desktop {
         ctx: &egui::Context,
         config: experiment::ExperimentConfig,
     ) {
+        if self.switch.residual_blocked() {
+            self.switch_note = "存在未确认的手机残留触点检查，请先确认后再重开。".to_owned();
+            return;
+        }
         let Some(target) = self.target.clone() else {
             return;
         };
@@ -830,8 +999,10 @@ impl Desktop {
             match self.switch.phase().clone() {
                 experiment::Phase::Releasing { token, .. } => {
                     if let Some(error) = error {
-                        let _ = self.switch.failed(token, error);
-                        self.switch_note = "连接在停止或收尾时出错，请检查手机残留触点并返回设备列表重新选择；原稳定配置已保留。".to_owned();
+                        let _ = self.switch.failed(token, error.clone());
+                        self.switch_note = format!(
+                            "连接在停止或收尾时出错（{error}），请检查手机残留触点并返回设备列表重新选择；原稳定配置已保留。"
+                        );
                         return;
                     }
                     match self.switch.release_settled(token) {
@@ -853,8 +1024,14 @@ impl Desktop {
                 }
                 experiment::Phase::Opening { token, .. } => {
                     if let Some(error) = error {
-                        let _ = self.switch.failed(token, error);
-                        self.switch_note = "实验配置收尾失败，请检查手机残留触点并返回设备列表重新选择；原稳定配置已保留。".to_owned();
+                        let _ = self.switch.failed(token, error.clone());
+                        // Do not auto-reopen on an unconfirmed cleanup error:
+                        // keep the controller blocked with the residual warning.
+                        self.switch.record_residual(error.clone());
+                        self.switch.abort();
+                        self.switch_note = format!(
+                            "实验配置收尾失败（{error}），请检查手机残留触点并返回设备列表重新选择；原稳定配置已保留。"
+                        );
                         return;
                     }
                 }
@@ -886,60 +1063,35 @@ impl Desktop {
             }
             _ => {}
         }
-        match self.switch.phase().clone() {
-            experiment::Phase::Opening { token, .. } => {
-                let snapshot = self.session.as_ref().map(|session| session.snapshot());
-                if let Some((_, _, count, error)) = snapshot {
-                    if count > 0 {
-                        if matches!(
-                            self.switch.ready(token),
-                            experiment::ReadyOutcome::Candidate { .. }
-                        ) {
-                            self.switch_note = format!(
-                                "已切换至{}，仅只读预览；重新接管需新的操作。",
-                                self.switch.active().summary()
-                            );
-                        }
-                    } else if let Some(error) = error {
-                        match self.switch.failed(token, error) {
-                            experiment::FailureOutcome::Fallback { reason, .. } => {
-                                self.begin_cleanup_for_session(false);
-                                self.switch_note =
-                                    format!("实验配置启动失败（{reason}），正在回退原稳定配置…");
-                            }
-                            experiment::FailureOutcome::Final { error, .. } => {
-                                self.switch_note =
-                                    format!("实验配置启动失败（{error}）；原稳定配置已保留。");
-                            }
-                            experiment::FailureOutcome::Ignored => {}
-                        }
-                    }
-                }
+        let snapshot = self.session.as_ref().map(|session| {
+            let (_, _, count, error) = session.snapshot();
+            (count, error)
+        });
+        match handle_startup_snapshot(&mut self.switch, snapshot) {
+            StartupSnapshotOutcome::CandidateReady { active } => {
+                self.switch_note = format!(
+                    "已切换至{}，仅只读预览；重新接管需新的操作。",
+                    active.summary()
+                );
             }
-            experiment::Phase::Fallback { token, reason } => {
-                let snapshot = self.session.as_ref().map(|session| session.snapshot());
-                if let Some((_, _, count, error)) = snapshot {
-                    if count > 0 {
-                        if matches!(
-                            self.switch.ready(token),
-                            experiment::ReadyOutcome::Fallback { .. }
-                        ) {
-                            self.switch_note = format!(
-                                "实验配置未生效（{reason}），已回退原稳定配置，仅只读预览；重新接管需新的操作。"
-                            );
-                        }
-                    } else if let Some(error) = error {
-                        if let experiment::FailureOutcome::Final { error, .. } =
-                            self.switch.failed(token, error.clone())
-                        {
-                            self.switch_note = format!(
-                                "实验配置未生效（{reason}），回退原稳定配置也失败：{error}。已保留原稳定配置，请检查连接并返回重选。"
-                            );
-                        }
-                    }
-                }
+            StartupSnapshotOutcome::FallbackReady { reason } => {
+                self.switch_note = format!(
+                    "实验配置未生效（{reason}），已回退原稳定配置，仅只读预览；重新接管需新的操作。"
+                );
             }
-            _ => {}
+            StartupSnapshotOutcome::OpeningFailedFallback { reason } => {
+                self.begin_cleanup_for_session(false);
+                self.switch_note = format!("实验配置启动失败（{reason}），正在回退原稳定配置…");
+            }
+            StartupSnapshotOutcome::OpeningFailedFinal { error } => {
+                self.switch_note = format!("实验配置启动失败（{error}）；原稳定配置已保留。");
+            }
+            StartupSnapshotOutcome::FallbackFailedFinal { reason, error } => {
+                self.switch_note = format!(
+                    "实验配置未生效（{reason}），回退原稳定配置也失败：{error}。已保留原稳定配置，请检查连接并返回重选。"
+                );
+            }
+            StartupSnapshotOutcome::Ignored | StartupSnapshotOutcome::Waiting => {}
         }
     }
     fn switch_view(&mut self, ui: &mut egui::Ui) {
@@ -968,6 +1120,7 @@ impl Desktop {
                 if switching && !fallback && ui.add(primary("取消切换")).clicked() {
                     cancel = true;
                 }
+                let _ = fullscreen_button(ui, &ctx, &mut self.fullscreen);
             });
         });
         if leave {
@@ -996,6 +1149,10 @@ impl Desktop {
                     .color(MUTED),
             );
         });
+        if self.switch.residual_blocked() {
+            ui.add_space(14.);
+            self.residual_warning_ui(ui, &ctx);
+        }
         if switching {
             ui.add_space(14.);
             ui.spinner();
@@ -1010,6 +1167,7 @@ impl Desktop {
             ui.label(RichText::new("TouchWeave").size(25.).strong());
             ui.label(RichText::new("M0  /  桌面技术预览").color(MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let _ = fullscreen_button(ui, &ctx, &mut self.fullscreen);
                 if ui.checkbox(&mut self.offline, "仅离线").changed() {
                     self.devices.clear();
                     self.scan = None;
@@ -1017,6 +1175,10 @@ impl Desktop {
                 }
             });
         });
+        if self.switch.residual_blocked() {
+            ui.add_space(12.);
+            self.residual_warning_ui(ui, &ctx);
+        }
         ui.add_space(32.);
         ui.heading("选择设备");
         ui.label(
@@ -1223,14 +1385,15 @@ impl Desktop {
             && !prior_draining
             && !self.switch.is_switching()
             && self.switch_cleanup.is_none();
-        let can_arm = can_take_over(
-            self.frame_shown.load(std::sync::atomic::Ordering::Acquire),
-            focused,
-            stop,
-            self.frozen,
-            error.is_some(),
-            settled,
-        );
+        let can_arm = !self.switch.residual_blocked()
+            && can_take_over(
+                self.frame_shown.load(std::sync::atomic::Ordering::Acquire),
+                focused,
+                stop,
+                self.frozen,
+                error.is_some(),
+                settled,
+            );
         ui.horizontal(|ui| {
             leave = ui.button("‹  设备").clicked();
             ui.strong(&self.title);
@@ -1275,17 +1438,7 @@ impl Desktop {
                     }
                     self.show_keys = true;
                 }
-                if ui
-                    .button(if self.fullscreen {
-                        "退出全屏"
-                    } else {
-                        "全屏"
-                    })
-                    .clicked()
-                {
-                    self.fullscreen = !self.fullscreen;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
-                }
+                let _ = fullscreen_button(ui, &ctx, &mut self.fullscreen);
                 if !self.frozen {
                     ui.checkbox(&mut self.show_keys, "键帽");
                 }
@@ -1303,6 +1456,11 @@ impl Desktop {
         });
         if leave {
             self.back();
+            return;
+        }
+        if self.switch.residual_blocked() {
+            ui.add_space(6.);
+            self.residual_warning_ui(ui, &ctx);
             return;
         }
         let mut switch_request = None;
@@ -1761,6 +1919,7 @@ impl diag::Host for DiagHost<'_> {
         })
     }
     fn select_target(&mut self, target: &str, max_size: Option<u32>) -> Result<(), diag::CmdError> {
+        residual_select_guard(&self.desktop.switch)?;
         if self.desktop.switch.is_switching() || self.desktop.switch_cleanup.is_some() {
             return Err(diag::CmdError::new("busy", "experiment switch in progress"));
         }
@@ -1778,8 +1937,15 @@ impl diag::Host for DiagHost<'_> {
                     "offline demo is not listed",
                 ));
             }
-            self.desktop
-                .select_with_resolution(self.ctx, None, resolution);
+            if !self
+                .desktop
+                .select_with_resolution(self.ctx, None, resolution)
+            {
+                return Err(diag::CmdError::new(
+                    "target_not_ready",
+                    "selection was rejected",
+                ));
+            }
             return Ok(());
         }
         let matches: Vec<adb::Device> = self
@@ -1801,8 +1967,15 @@ impl diag::Host for DiagHost<'_> {
                 "target does not match exactly one listed device",
             ));
         }
-        self.desktop
-            .select_with_resolution(self.ctx, Some(matches[0].clone()), resolution);
+        if !self
+            .desktop
+            .select_with_resolution(self.ctx, Some(matches[0].clone()), resolution)
+        {
+            return Err(diag::CmdError::new(
+                "target_not_ready",
+                "selection was rejected",
+            ));
+        }
         Ok(())
     }
     fn stop(&mut self) -> Result<(), diag::CmdError> {
@@ -2243,4 +2416,315 @@ fn chinese_composition_in_editor() {
         );
     }
     assert_eq!(text, "复位");
+}
+
+#[test]
+fn startup_snapshot_error_wins_over_positive_count_for_opening_and_fallback() {
+    use experiment::{
+        Capabilities, ExperimentConfig, ExperimentPreset, FailureOutcome, Phase, ReleaseHealth,
+        RequestOutcome, SettleOutcome, SwitchController,
+    };
+    let initial = ExperimentConfig::default();
+    let next = ExperimentConfig {
+        preset: ExperimentPreset::SafeNoOp,
+        resolution: VideoResolution::LongEdge1600,
+        ..initial
+    };
+    let start_opening = |controller: &mut SwitchController| {
+        let token = match controller.request(next, Capabilities::default(), ReleaseHealth::Trusted)
+        {
+            RequestOutcome::Started { token } => token,
+            other => panic!("unexpected request outcome: {other:?}"),
+        };
+        assert_eq!(
+            controller.release_settled(token),
+            SettleOutcome::Start {
+                token,
+                config: next
+            }
+        );
+        token
+    };
+
+    // Opening with count > 0 AND error must fail and fall back, never ready.
+    let mut controller = SwitchController::new(initial);
+    let _token = start_opening(&mut controller);
+    assert_eq!(
+        handle_startup_snapshot(&mut controller, Some((5, Some("连接在启动时断开".into())))),
+        StartupSnapshotOutcome::OpeningFailedFallback {
+            reason: "连接在启动时断开".into()
+        }
+    );
+    assert_eq!(controller.active(), initial);
+    assert_ne!(controller.active(), next);
+    assert!(matches!(
+        controller.phase(),
+        Phase::Fallback { reason, .. } if reason == "连接在启动时断开"
+    ));
+    assert!(!controller.residual_blocked());
+
+    // Fallback with count > 0 AND error must fail finally, never ready.
+    let mut controller = SwitchController::new(initial);
+    let token = start_opening(&mut controller);
+    let fallback_token = match controller.failed(token, "候选启动失败".into()) {
+        FailureOutcome::Fallback { token, .. } => token,
+        other => panic!("unexpected failure outcome: {other:?}"),
+    };
+    let outcome = handle_startup_snapshot(&mut controller, Some((7, Some("回退连接断开".into()))));
+    match outcome {
+        StartupSnapshotOutcome::FallbackFailedFinal { reason, error } => {
+            assert_eq!(reason, "候选启动失败");
+            assert!(error.contains("候选启动失败"));
+            assert!(error.contains("回退连接断开"));
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert!(fallback_token > 1);
+    assert_eq!(controller.phase(), &Phase::Stable);
+    assert_eq!(controller.active(), initial);
+    assert!(controller.residual_blocked());
+
+    // Same snapshot without an error still transitions on count > 0.
+    let mut healthy_open = SwitchController::new(initial);
+    let _token = start_opening(&mut healthy_open);
+    assert_eq!(
+        handle_startup_snapshot(&mut healthy_open, Some((3, None))),
+        StartupSnapshotOutcome::CandidateReady { active: next }
+    );
+    assert_eq!(healthy_open.phase(), &Phase::Stable);
+    assert_eq!(healthy_open.active(), next);
+    assert!(!healthy_open.residual_blocked());
+
+    let mut healthy_fallback = SwitchController::new(initial);
+    let token = start_opening(&mut healthy_fallback);
+    let _ = healthy_fallback.failed(token, "候选启动失败".into());
+    assert_eq!(
+        handle_startup_snapshot(&mut healthy_fallback, Some((3, None))),
+        StartupSnapshotOutcome::FallbackReady {
+            reason: "候选启动失败".into()
+        }
+    );
+    assert_eq!(healthy_fallback.phase(), &Phase::Stable);
+    assert_eq!(healthy_fallback.active(), initial);
+    assert!(!healthy_fallback.residual_blocked());
+
+    // Zero count without error stays waiting; no session stays waiting.
+    let mut waiting = SwitchController::new(initial);
+    let _token = start_opening(&mut waiting);
+    assert_eq!(
+        handle_startup_snapshot(&mut waiting, Some((0, None))),
+        StartupSnapshotOutcome::Waiting
+    );
+    assert_eq!(
+        handle_startup_snapshot(&mut waiting, None),
+        StartupSnapshotOutcome::Waiting
+    );
+    assert!(matches!(waiting.phase(), Phase::Opening { .. }));
+}
+
+#[test]
+fn residual_release_failure_blocks_back_and_diag_select_until_confirmed() {
+    use experiment::{
+        Capabilities, ExperimentConfig, FailureOutcome, ReleaseHealth, RequestOutcome,
+        SettleOutcome, SwitchController, SwitchError,
+    };
+    let initial = ExperimentConfig::default();
+    let next = ExperimentConfig {
+        resolution: VideoResolution::LongEdge1600,
+        ..initial
+    };
+    let mut controller = SwitchController::new(initial);
+    let token = match controller.request(next, Capabilities::default(), ReleaseHealth::Trusted) {
+        RequestOutcome::Started { token } => token,
+        other => panic!("unexpected request outcome: {other:?}"),
+    };
+    match controller.failed(token, "释放时连接断开".into()) {
+        FailureOutcome::Final { active, error } => {
+            assert_eq!(active, initial);
+            assert!(error.contains("释放时连接断开"));
+        }
+        other => panic!("unexpected failure outcome: {other:?}"),
+    }
+    assert!(controller.residual_blocked());
+    let blocked = residual_select_guard(&controller).expect_err("select must be blocked");
+    assert_eq!(blocked.code, "residual_check_required");
+    assert!(SwitchError::ResidualCheck.message().contains("确认"));
+
+    // Back / abort preserves the warning; new switch requests stay blocked.
+    controller.abort();
+    assert!(controller.residual_blocked());
+    assert_eq!(
+        residual_select_guard(&controller)
+            .expect_err("back must not clear residual warning")
+            .code,
+        "residual_check_required"
+    );
+    assert_eq!(
+        controller.request(next, Capabilities::default(), ReleaseHealth::Trusted),
+        RequestOutcome::Rejected(SwitchError::ResidualCheck)
+    );
+
+    // Explicit confirmation clears the warning and re-enables selection.
+    controller.acknowledge_residual();
+    assert!(residual_select_guard(&controller).is_ok());
+    let token = match controller.request(next, Capabilities::default(), ReleaseHealth::Trusted) {
+        RequestOutcome::Started { token } => token,
+        other => panic!("unexpected request outcome: {other:?}"),
+    };
+    assert_eq!(
+        controller.release_settled(token),
+        SettleOutcome::Start {
+            token,
+            config: next
+        }
+    );
+    assert_eq!(
+        controller.ready(token),
+        experiment::ReadyOutcome::Candidate {
+            active: next,
+            stable: initial
+        }
+    );
+    assert!(!controller.residual_blocked());
+
+    // Normal successful path never blocks a later selection.
+    let mut normal = SwitchController::new(initial);
+    let token = match normal.request(next, Capabilities::default(), ReleaseHealth::Trusted) {
+        RequestOutcome::Started { token } => token,
+        other => panic!("unexpected request outcome: {other:?}"),
+    };
+    assert!(matches!(
+        normal.release_settled(token),
+        SettleOutcome::Start { .. }
+    ));
+    assert_eq!(
+        normal.ready(token),
+        experiment::ReadyOutcome::Candidate {
+            active: next,
+            stable: initial
+        }
+    );
+    assert!(residual_select_guard(&normal).is_ok());
+    assert!(!normal.residual_blocked());
+    assert!(matches!(
+        normal.request(initial, Capabilities::default(), ReleaseHealth::Trusted),
+        RequestOutcome::Started { .. }
+    ));
+
+    // Opening cleanup errors record a residual warning and abort reopen.
+    let mut opening = SwitchController::new(initial);
+    let token = match opening.request(next, Capabilities::default(), ReleaseHealth::Trusted) {
+        RequestOutcome::Started { token } => token,
+        other => panic!("unexpected request outcome: {other:?}"),
+    };
+    assert!(matches!(
+        opening.release_settled(token),
+        SettleOutcome::Start { .. }
+    ));
+    let _ = opening.failed(token, "收尾失败".into());
+    opening.record_residual("收尾失败".into());
+    opening.abort();
+    assert!(opening.residual_blocked());
+    assert!(residual_select_guard(&opening).is_err());
+}
+
+#[test]
+fn fullscreen_entry_is_shared_and_reachable_in_home_switch_and_workspace_bars() {
+    assert_eq!(fullscreen_label(false), "全屏");
+    assert_eq!(fullscreen_label(true), "退出全屏");
+    let ctx = egui::Context::default();
+    let mut fullscreen = false;
+    toggle_fullscreen(&mut fullscreen, &ctx);
+    assert!(fullscreen);
+    toggle_fullscreen(&mut fullscreen, &ctx);
+    assert!(!fullscreen);
+
+    fn probe(
+        width: f32,
+        height: f32,
+        fullscreen: bool,
+    ) -> (Option<Rect>, Option<Rect>, Option<Rect>, Option<Rect>, f32) {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut state = fullscreen;
+        let mut offline = false;
+        let mut show_keys = true;
+        let (mut home_button, mut switch_button, mut workspace_button, mut stop_button) =
+            (None, None, None, None);
+        let mut overflow = 0.;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0., 0.), vec2(width, height))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(BG).inner_margin(20))
+                .show(ctx, |ui| {
+                    // Home top bar.
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("TouchWeave").size(25.).strong());
+                        ui.label(RichText::new("M0  /  桌面技术预览").color(MUTED));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            home_button = Some(fullscreen_button(ui, ctx, &mut state).rect);
+                            ui.checkbox(&mut offline, "仅离线");
+                        });
+                    });
+                    ui.add_space(16.);
+                    // Switch view top bar.
+                    ui.horizontal(|ui| {
+                        let _ = ui.button("‹  设备");
+                        ui.strong("实验配置");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let _ = ui.add(primary("取消切换"));
+                            switch_button = Some(fullscreen_button(ui, ctx, &mut state).rect);
+                        });
+                    });
+                    ui.add_space(16.);
+                    // Workspace top bar with fixed stop entry when armed.
+                    ui.horizontal(|ui| {
+                        let _ = ui.button("‹  设备");
+                        ui.strong("设备");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            stop_button = Some(ui.add(primary("停止  F12")).rect);
+                            let _ = ui.button("调整键位");
+                            workspace_button = Some(fullscreen_button(ui, ctx, &mut state).rect);
+                            ui.checkbox(&mut show_keys, "键帽");
+                            let _ = ui.button("实验配置");
+                        });
+                    });
+                    overflow = (ui.min_rect().right() - ui.max_rect().right())
+                        .max(ui.min_rect().bottom() - ui.max_rect().bottom());
+                });
+        });
+        (
+            home_button,
+            switch_button,
+            workspace_button,
+            stop_button,
+            overflow,
+        )
+    }
+
+    for (width, height) in [(720., 470.), (1110., 680.)] {
+        for fullscreen in [false, true] {
+            let (home, switch, workspace, stop, overflow) = probe(width, height, fullscreen);
+            let screen = Rect::from_min_size(egui::pos2(0., 0.), vec2(width, height));
+            for (name, rect) in [
+                ("home", home),
+                ("switch", switch),
+                ("workspace", workspace),
+                ("stop", stop),
+            ] {
+                let rect = rect.unwrap_or_else(|| panic!("{name} button missing"));
+                assert!(
+                    screen.contains_rect(rect) && rect.width() > 1. && rect.height() > 1.,
+                    "{name} control out of view at {width}x{height} fullscreen={fullscreen}: {rect:?}"
+                );
+            }
+            assert!(
+                overflow <= 0.5,
+                "horizontal overflow {overflow} at {width}x{height} fullscreen={fullscreen}"
+            );
+        }
+    }
 }
