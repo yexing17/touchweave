@@ -4,11 +4,14 @@
 //! can be compiled and tested without opening a window or touching a device.
 
 pub(crate) mod capture;
+pub mod environment;
 pub(crate) mod ipc;
 pub mod json;
 mod proto;
 mod runtime;
 
+#[allow(unused_imports)]
+pub use environment::{platform_probe, qpc_us, Environment, Instance};
 #[allow(unused_imports)]
 pub use proto::{ErrorInfo, Response};
 pub use runtime::Runtime;
@@ -170,6 +173,8 @@ pub struct Snapshot {
     pub displayed_frame_ready: bool,
     /// Raw session error text is read-only input and is never serialized.
     pub error: Option<String>,
+    /// Read-only host/display context; unreadable fields serialize as "unknown".
+    pub environment: Environment,
 }
 
 pub struct FrameView<'a> {

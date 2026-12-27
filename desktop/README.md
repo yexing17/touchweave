@@ -19,7 +19,9 @@ touchweave-m0.exe --diagnostics <session-name> [--offline]
 touchweave-m0.exe --cli <session-name> [--timeout-ms <ms>] devices|status|metrics|select <transport-id>|stop|back|capture|trace-start|trace-stop|close
 ```
 
-离线演示时 `devices` 列出 `transport_id=demo`，用 `select demo` 进入只读预览。输出单行纯 ASCII JSON，退出码 0/2/3/4/5/6（成功/用法/超时/不可用/被拒绝/协议），默认超时 2000 ms。设备列表脱敏、选择只接受当前列表唯一在线目标、`capture` 仅显式写出已绘制帧到用户私有目录固定路径 `captures/current.ppm`、`trace` 为有界只读时间线。详见仓库内 `desktop/DIAGNOSTICS.md`。
+离线演示时 `devices` 列出 `transport_id=demo`，用 `select demo` 进入只读预览。输出单行纯 ASCII JSON，退出码 0/2/3/4/5/6（成功/用法/超时/不可用/被拒绝/协议），默认超时 2000 ms。设备列表脱敏、选择只接受当前列表唯一在线目标、`capture` 仅显式写出已绘制帧到用户私有目录固定路径 `captures/current.ppm`、`trace` 为有界只读时间线。`status`/`metrics`/`trace` 还报告实际 GUI 实例（PID/启动标识）、请求值、后端/GPU 类别/刷新率/窗口与显示尺寸/缩放/焦点/远程状态（不可读为 `"unknown"`）及 Windows QPC 时间戳。详见仓库内 `desktop/DIAGNOSTICS.md`。
+
+可选 PresentMon 导入与后台采样导出使用被跟踪的 `desktop/diag_report.py`：`sample` 一次启动（或 `--attach`）后在后台通过 `--cli` 采样并导出采集 JSON/报告；`report` 导入 PresentMon 官方字段 CSV 生成分段报告（程序回调、系统呈现/提交到显示等待、显示时长、未显示行、显示变化间隔），缺失工具/权限或 CSV 不完整不阻断投屏与诊断。报告仅在可核实时做同一时间窗口汇总，不凭时间接近做逐帧归因，且不把 PresentMon 计时当作物理显示证据。详见 `desktop/DIAGNOSTICS.md`。
 
 ## Windows x64
 

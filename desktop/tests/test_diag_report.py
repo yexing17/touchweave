@@ -1,0 +1,1250 @@
+"""Tests for the tracked diagnostics sampler and PresentMon report tool.
+
+All data is synthetic. No GUI, ADB, phone, PresentMon install or network is
+touched by these tests.
+"""
+import csv
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+DESKTOP = Path(__file__).resolve().parent.parent
+if str(DESKTOP) not in sys.path:
+    sys.path.insert(0, str(DESKTOP))
+
+import diag_report
+
+INSTANCE = {
+    "pid": 4321,
+    "process_name": "touchweave-m0.exe",
+    "started_at_ms": 1_700_000_000_000,
+    "start_id": "4321-1700000000000000",
+}
+
+SEGMENT_NAMES = [
+    "decode_call",
+    "decoded_to_publish",
+    "publish_to_prepare",
+    "prepare_to_paint",
+    "publish_to_paint",
+    "armed_input_to_control_write",
+    "oldest_mapped_message_to_dispatch",
+]
+
+WINDOW_QPC_START_US = 1_000_000
+WINDOW_QPC_STOP_US = 2_000_000
+WINDOW_START_MS = 1_700_000_001_000
+WINDOW_END_MS = 1_700_000_002_000
+
+
+def make_latency():
+    segments = {}
+    for index, name in enumerate(SEGMENT_NAMES):
+        if name == "armed_input_to_control_write":
+            segments[name] = {
+                "samples": 0,
+                "p50_us": None,
+                "p95_us": None,
+                "max_us": None,
+            }
+        else:
+            value = 100 * (index + 1)
+            segments[name] = {
+                "samples": index + 1,
+                "p50_us": value,
+                "p95_us": value * 2,
+                "max_us": value * 3,
+            }
+    return {"window_samples": 240, **segments}
+
+
+def make_environment(**overrides):
+    env = {
+        "backend": "vulkan",
+        "gpu_class": "discrete_gpu",
+        "refresh_hz": 60,
+        "window_size": [1110, 680],
+        "display_size": [1920, 1080],
+        "scale": "1.000",
+        "native_scale": "1.000",
+        "focused": True,
+        "minimized": False,
+        "fullscreen": False,
+        "remote_session": False,
+        "session_class": "local",
+    }
+    env.update(overrides)
+    return env
+
+
+def make_requested(**overrides):
+    requested = {
+        "bitrate_mbps": 8,
+        "max_size": 0,
+        "renderer": "wgpu",
+        "backend": "auto",
+        "present_mode": "auto_vsync",
+        "max_frame_latency": 2,
+    }
+    requested.update(overrides)
+    return requested
+
+
+def make_status(**overrides):
+    data = {
+        "state": "preview",
+        "offline": True,
+        "generation": 2,
+        "current_device": {
+            "transport_id": "demo",
+            "connection": "demo",
+            "status": "device",
+            "offline": True,
+            "selectable": True,
+        },
+        "bitrate_mbps": 8,
+        "max_size": 0,
+        "video": {
+            "active": True,
+            "epoch": 1,
+            "width": 960,
+            "height": 432,
+            "frame_seq": 10,
+            "decoded_frames": 10,
+            "painted_frames": 9,
+            "skipped_frames": 1,
+            "paint_independent_of_decode": True,
+            "displayed_frame_ready": True,
+            "frame_shown": True,
+            "frozen": False,
+        },
+        "input_armed": False,
+        "error": None,
+        "trace": {},
+        "instance": dict(INSTANCE),
+        "requested": make_requested(),
+        "environment": make_environment(),
+        "qpc_us": WINDOW_QPC_START_US,
+    }
+    data.update(overrides)
+    return data
+
+
+def make_metrics(**overrides):
+    data = {
+        "state": "preview",
+        "generation": 2,
+        "session_active": True,
+        "video_epoch": 1,
+        "decoded_frames": 10,
+        "painted_frames": 9,
+        "skipped_frames": 1,
+        "paint_independent_of_decode": True,
+        "displayed_frame_ready": True,
+        "input_armed": False,
+        "trace_active": False,
+        "error": None,
+        "latency": make_latency(),
+        "instance": dict(INSTANCE),
+        "qpc_us": WINDOW_QPC_START_US,
+    }
+    data.update(overrides)
+    return data
+
+
+def make_trace_start(**overrides):
+    data = {
+        "active": True,
+        "interval_ms": 250,
+        "max_samples": 240,
+        "started_at_ms": WINDOW_START_MS,
+        "sample_count": 1,
+        "generation": 2,
+        "state": "preview",
+        "instance": dict(INSTANCE),
+        "started_qpc_us": WINDOW_QPC_START_US,
+    }
+    data.update(overrides)
+    return data
+
+
+def make_trace_stop(**overrides):
+    data = {
+        "active": False,
+        "stopped_reason": "requested",
+        "interval_ms": 250,
+        "max_samples": 240,
+        "started_at_ms": WINDOW_START_MS,
+        "stopped_at_ms": WINDOW_END_MS,
+        "duration_ms": 1000,
+        "sample_count": 3,
+        "latency": make_latency(),
+        "samples": [
+            {
+                "t_ms": 0,
+                "generation": 2,
+                "state": "preview",
+                "video_epoch": 1,
+                "decoded_frames": 5,
+                "painted_frames": 5,
+                "skipped_frames": 0,
+                "displayed_frame_ready": True,
+                "error": False,
+                "instance_id": INSTANCE["start_id"],
+                "focused": True,
+                "minimized": False,
+                "remote_session": False,
+            },
+            {
+                "t_ms": 500,
+                "generation": 2,
+                "state": "preview",
+                "video_epoch": 1,
+                "decoded_frames": 8,
+                "painted_frames": 7,
+                "skipped_frames": 1,
+                "displayed_frame_ready": True,
+                "error": False,
+                "instance_id": INSTANCE["start_id"],
+                "focused": True,
+                "minimized": False,
+                "remote_session": False,
+            },
+        ],
+        "instance": dict(INSTANCE),
+        "started_qpc_us": WINDOW_QPC_START_US,
+        "stopped_qpc_us": WINDOW_QPC_STOP_US,
+    }
+    data.update(overrides)
+    return data
+
+
+def make_collection(**overrides):
+    collection = {
+        "schema": "touchweave.diag.collection.v1",
+        "session": "t38-test",
+        "generated_at_ms": WINDOW_END_MS,
+        "window": {
+            "started_at_ms": WINDOW_START_MS,
+            "ended_at_ms": WINDOW_END_MS,
+            "qpc_started_us": WINDOW_QPC_START_US,
+            "qpc_stopped_us": WINDOW_QPC_STOP_US,
+        },
+        "instance": dict(INSTANCE),
+        "instance_consistent": True,
+        "status_before": make_status(),
+        "status_after": make_status(),
+        "metrics_polls": [
+            {
+                "at_ms": WINDOW_START_MS + 500,
+                "ok": True,
+                "command": "metrics",
+                "data": make_metrics(),
+            }
+        ],
+        "trace": {
+            "started": make_trace_start(),
+            "stopped": make_trace_stop(),
+            "error": None,
+        },
+        "errors": [],
+        "presentmon": {
+            "requested": False,
+            "state": "not_requested",
+            "started_at_ms": None,
+            "started_qpc_us": None,
+            "exit_code": None,
+            "incomplete": False,
+        },
+    }
+    collection.update(overrides)
+    return collection
+
+
+PM_HEADERS = [
+    "Application",
+    "ProcessID",
+    "SwapChainAddress",
+    "PresentRuntime",
+    "SyncInterval",
+    "PresentFlags",
+    "AllowsTearing",
+    "PresentMode",
+    "CPUStartQPCTime",
+    "MsBetweenPresents",
+    "MsInPresentAPI",
+    "MsBetweenDisplayChange",
+    "MsUntilDisplayed",
+    "MsRenderPresentLatency",
+    "DisplayLatency",
+    "DisplayedTime",
+    "FrameType",
+]
+
+
+def pm_row(
+    *,
+    application="touchweave-m0.exe",
+    pid="4321",
+    swapchain="0xAAA",
+    runtime="Vulkan",
+    present_mode="Hardware: Independent Flip",
+    qpc_ms="1100",
+    between_presents="16.6",
+    in_present_api="1.2",
+    between_display_change="16.7",
+    until_displayed="8.0",
+    render_present_latency="2.5",
+    display_latency="20.0",
+    displayed_time="16.6",
+    **extra,
+):
+    row = {
+        "Application": application,
+        "ProcessID": pid,
+        "SwapChainAddress": swapchain,
+        "PresentRuntime": runtime,
+        "SyncInterval": "1",
+        "PresentFlags": "0",
+        "AllowsTearing": "0",
+        "PresentMode": present_mode,
+        "CPUStartQPCTime": qpc_ms,
+        "MsBetweenPresents": between_presents,
+        "MsInPresentAPI": in_present_api,
+        "MsBetweenDisplayChange": between_display_change,
+        "MsUntilDisplayed": until_displayed,
+        "MsRenderPresentLatency": render_present_latency,
+        "DisplayLatency": display_latency,
+        "DisplayedTime": displayed_time,
+        "FrameType": "Application",
+    }
+    row.update(extra)
+    return row
+
+
+def encode_csv(rows, *, bom=True, headers=None, repeated_header_after=None):
+    headers = headers or PM_HEADERS
+    buffer = io.StringIO()
+    writer = csv.DictWriter(
+        buffer, fieldnames=headers, lineterminator="\r\n", extrasaction="ignore"
+    )
+    writer.writeheader()
+    for index, row in enumerate(rows):
+        if repeated_header_after is not None and index == repeated_header_after:
+            buffer.write("\ufeff" + ",".join(headers) + "\r\n")
+        writer.writerow(row)
+    data = buffer.getvalue().encode("utf-8")
+    if bom:
+        data = b"\xef\xbb\xbf" + data
+    return data
+
+
+class PresentMonImportTest(unittest.TestCase):
+    def test_filters_actual_gui_process_window_and_reports_segments(self):
+        rows = [
+            pm_row(),
+            pm_row(
+                qpc_ms="1200",
+                until_displayed="12,5",
+                displayed_time="16,7",
+                between_display_change="16,6",
+                in_present_api="1.0",
+                render_present_latency="2.0",
+                display_latency="21.0",
+                between_presents="16.5",
+            ),
+            pm_row(
+                qpc_ms="1300",
+                present_mode="Composed: Flip",
+                runtime="Other",
+                until_displayed="NA",
+                displayed_time="NA",
+                between_display_change="",
+                in_present_api="0.8",
+                render_present_latency="NA",
+                display_latency="NA",
+                between_presents="50.0",
+            ),
+            pm_row(
+                qpc_ms="1400",
+                until_displayed="",
+                displayed_time="16.7",
+                render_present_latency="3.0",
+                display_latency="22.0",
+            ),
+            pm_row(),  # exact duplicate of the first target row
+            pm_row(
+                application="TouchWeave-M0-13fa13d-Windows-x64.exe",
+                pid="9999",
+                qpc_ms="1150",
+                until_displayed="99",
+            ),
+            pm_row(pid="1111", qpc_ms="1150", until_displayed="98"),
+            pm_row(application="other.exe", pid="4321", qpc_ms="1150"),
+            pm_row(qpc_ms="2500", until_displayed="9.0"),
+        ]
+        data = encode_csv(rows, bom=True, repeated_header_after=1)
+
+        section = diag_report.analyze_presentmon(
+            data,
+            target_instance=INSTANCE,
+            window={
+                "qpc_started_us": WINDOW_QPC_START_US,
+                "qpc_stopped_us": WINDOW_QPC_STOP_US,
+                "started_at_ms": WINDOW_START_MS,
+                "ended_at_ms": WINDOW_END_MS,
+            },
+        )
+
+        self.assertEqual(section["status"], "measured")
+        self.assertEqual(section["rows"]["records"], 10)
+        self.assertEqual(section["rows"]["repeated_header"], 1)
+        self.assertEqual(section["rows"]["duplicate"], 1)
+        self.assertEqual(section["rows"]["other_process"], 2)
+        self.assertEqual(section["rows"]["wrong_application"], 1)
+        self.assertEqual(section["rows"]["outside_window"], 1)
+        self.assertEqual(section["rows"]["matched"], 4)
+        self.assertTrue(section["file"]["complete"])
+        self.assertEqual(section["file"]["encoding"], "utf-8-sig")
+
+        self.assertEqual(section["window"]["timebase"], "shared_qpc")
+        self.assertTrue(section["window"]["applied"])
+        self.assertEqual(section["window"]["unit"], "qpc_us")
+        self.assertEqual(
+            section["window"]["bounds"], [WINDOW_QPC_START_US, WINDOW_QPC_STOP_US]
+        )
+        self.assertEqual(section["window_selection"]["status"], "single")
+        self.assertNotIn("0xAAA", json.dumps(section))
+
+        sections = section["sections"]
+        until = sections["submit_to_display_wait"]
+        self.assertEqual(until["column"], "MsUntilDisplayed")
+        self.assertEqual(until["samples"], 2)
+        self.assertEqual(until["p50_ms"], 8.0)
+        self.assertEqual(until["p95_ms"], 12.5)
+        self.assertEqual(until["max_ms"], 12.5)
+        self.assertEqual(until["min_ms"], 8.0)
+        self.assertEqual(until["missing"]["not_displayed"], 1)
+        self.assertEqual(until["missing"]["empty"], 1)
+        self.assertEqual(until["missing_total"], 2)
+
+        displayed = sections["display_duration"]
+        self.assertEqual(displayed["column"], "DisplayedTime")
+        self.assertEqual(displayed["samples"], 3)
+        self.assertEqual(displayed["p50_ms"], 16.7)
+        self.assertEqual(displayed["p95_ms"], 16.7)
+        self.assertEqual(displayed["max_ms"], 16.7)
+        self.assertEqual(displayed["missing"]["not_displayed"], 1)
+
+        interval = sections["display_change_interval"]
+        self.assertEqual(interval["column"], "MsBetweenDisplayChange")
+        self.assertEqual(interval["samples"], 3)
+        self.assertEqual(interval["p50_ms"], 16.7)
+        self.assertEqual(interval["missing"]["not_displayed"], 1)
+
+        render = sections["gpu_completion_wait"]
+        self.assertEqual(render["column"], "MsRenderPresentLatency")
+        self.assertEqual(render["samples"], 3)
+        self.assertEqual(render["missing"]["not_displayed"], 1)
+
+        undisplayed = sections["undisplayed"]
+        self.assertEqual(undisplayed["status"], "measured")
+        self.assertEqual(undisplayed["rows"], 1)
+        self.assertEqual(undisplayed["denominator_rows"], 4)
+        self.assertEqual(undisplayed["ratio"], 0.25)
+
+        modes = sections["present_mode"]
+        self.assertEqual(modes["status"], "measured")
+        self.assertEqual(modes["counts"]["Hardware: Independent Flip"], 3)
+        self.assertEqual(modes["counts"]["Composed: Flip"], 1)
+        runtimes = sections["present_runtime"]
+        self.assertEqual(runtimes["counts"]["Vulkan"], 3)
+        self.assertEqual(runtimes["counts"]["Other"], 1)
+
+    def test_missing_columns_header_only_and_skewed_rows_are_explicit(self):
+        headers = [c for c in PM_HEADERS if c != "MsUntilDisplayed"]
+        row = pm_row()
+        row.pop("MsUntilDisplayed")
+        section = diag_report.analyze_presentmon(
+            encode_csv([row], headers=headers),
+            target_instance=INSTANCE,
+            window={
+                "qpc_started_us": WINDOW_QPC_START_US,
+                "qpc_stopped_us": WINDOW_QPC_STOP_US,
+            },
+        )
+        self.assertEqual(section["status"], "partial")
+        self.assertEqual(
+            section["sections"]["submit_to_display_wait"]["status"], "not_measured"
+        )
+        self.assertEqual(
+            section["sections"]["submit_to_display_wait"]["reason"],
+            "missing_column:MsUntilDisplayed",
+        )
+        self.assertEqual(
+            section["sections"]["display_duration"]["status"], "measured"
+        )
+
+        empty = diag_report.analyze_presentmon(
+            encode_csv([]),
+            target_instance=INSTANCE,
+            window={
+                "qpc_started_us": WINDOW_QPC_START_US,
+                "qpc_stopped_us": WINDOW_QPC_STOP_US,
+            },
+        )
+        self.assertEqual(empty["status"], "not_measured")
+        self.assertEqual(empty["rows"]["matched"], 0)
+
+        skewed_rows = [
+            pm_row(qpc_ms="9000"),
+            pm_row(qpc_ms="1100"),
+            pm_row(qpc_ms="1050"),
+        ]
+        out_of_window = diag_report.analyze_presentmon(
+            encode_csv(skewed_rows),
+            target_instance=INSTANCE,
+            window={
+                "qpc_started_us": WINDOW_QPC_START_US,
+                "qpc_stopped_us": WINDOW_QPC_STOP_US,
+            },
+        )
+        self.assertEqual(out_of_window["rows"]["outside_window"], 1)
+        self.assertEqual(out_of_window["rows"]["matched"], 2)
+        self.assertGreaterEqual(out_of_window["window"]["non_monotonic_rows"], 1)
+        self.assertTrue(out_of_window["window"]["applied"])
+
+        all_skewed = diag_report.analyze_presentmon(
+            encode_csv([pm_row(qpc_ms="9000"), pm_row(qpc_ms="9500")]),
+            target_instance=INSTANCE,
+            window={
+                "qpc_started_us": WINDOW_QPC_START_US,
+                "qpc_stopped_us": WINDOW_QPC_STOP_US,
+            },
+        )
+        self.assertEqual(all_skewed["status"], "not_measured")
+        self.assertEqual(all_skewed["reason"], "no_rows_in_window")
+        self.assertEqual(all_skewed["rows"]["outside_window"], 2)
+
+
+class ReportTest(unittest.TestCase):
+    def _csv(self):
+        rows = [
+            pm_row(qpc_ms="1100"),
+            pm_row(
+                qpc_ms="1200",
+                until_displayed="12,5",
+                displayed_time="16,7",
+                between_display_change="16,6",
+            ),
+            pm_row(
+                qpc_ms="1300",
+                until_displayed="NA",
+                displayed_time="NA",
+                between_display_change="",
+            ),
+        ]
+        return encode_csv(rows, bom=True)
+
+    def test_builds_segmented_report_aggregate_only_without_private_fields(self):
+        collection = make_collection()
+        report = diag_report.build_report(
+            collection, presentmon_csv=self._csv()
+        )
+        self.assertEqual(report["schema"], "touchweave.diag.report.v1")
+        self.assertEqual(report["session"], "t38-test")
+        self.assertEqual(report["instance"]["pid"], 4321)
+        self.assertEqual(report["instance"]["start_id"], INSTANCE["start_id"])
+        self.assertEqual(report["generation"], 2)
+        self.assertTrue(report["instance_tracking"]["consistent"])
+        self.assertEqual(
+            report["requested"]["max_frame_latency"], 2
+        )
+        self.assertEqual(report["requested"]["renderer"], "wgpu")
+        self.assertEqual(report["environment"]["backend"], "vulkan")
+        self.assertEqual(report["environment"]["refresh_hz"], 60)
+        self.assertEqual(report["environment"]["session_class"], "local")
+        self.assertEqual(
+            report["observation_window"]["qpc_started_us"], WINDOW_QPC_START_US
+        )
+        self.assertEqual(
+            report["observation_window"]["qpc_stopped_us"], WINDOW_QPC_STOP_US
+        )
+
+        program = report["program"]
+        self.assertEqual(program["status"], "measured")
+        self.assertEqual(program["latency_source"], "trace_window")
+        segments = program["segments"]
+        for name in SEGMENT_NAMES:
+            self.assertIn(name, segments)
+        paint = segments["publish_to_paint"]
+        self.assertEqual(paint["samples"], 5)
+        self.assertEqual(paint["p50_us"], 500)
+        self.assertEqual(paint["status"], "measured")
+        input_segment = segments["armed_input_to_control_write"]
+        self.assertEqual(input_segment["status"], "not_measured")
+        self.assertEqual(input_segment["missing_reason"], "no_samples_in_window")
+        self.assertFalse(program["evidence"]["physical_display"])
+        self.assertEqual(program["evidence"]["layer"], "program_callback")
+
+        presentmon = report["presentmon"]
+        self.assertEqual(presentmon["status"], "measured")
+        self.assertEqual(presentmon["rows"]["matched"], 3)
+        self.assertEqual(
+            presentmon["sections"]["submit_to_display_wait"]["samples"], 2
+        )
+        self.assertEqual(
+            presentmon["sections"]["undisplayed"]["rows"], 1
+        )
+        self.assertEqual(presentmon["window"]["timebase"], "shared_qpc")
+
+        correlation = report["correlation"]
+        self.assertEqual(correlation["mode"], "aggregate_same_window_only")
+        self.assertIs(correlation["per_frame_pairing"], False)
+        self.assertEqual(correlation["paired_samples"], 0)
+        self.assertIs(correlation["same_window_aggregate"], True)
+        self.assertIsNone(correlation["reason"])
+        self.assertTrue(correlation["conditions_for_frame_attribution"])
+
+        layers = report["layers"]
+        self.assertTrue(layers["program_paint_callback"]["measured"])
+        self.assertTrue(layers["system_reported_display"]["measured"])
+        self.assertFalse(layers["physical_display"]["measured"])
+        self.assertFalse(report["physical_display"]["measured"])
+
+        text = json.dumps(report, sort_keys=True)
+        self.assertNotIn("0xAAA", text)
+        self.assertNotIn("C:\\", text)
+        self.assertNotIn("/tmp/", text)
+        markdown = diag_report.render_markdown(report)
+        self.assertIn("touchweave.diag.report.v1", markdown)
+        self.assertIn("aggregate_same_window_only", markdown)
+        self.assertIn("not_measured", markdown)
+        self.assertIn("physical", markdown.lower())
+
+    def test_unknown_environment_and_missing_program_are_explicit(self):
+        collection = make_collection()
+        collection["status_before"] = make_status(
+            environment={"backend": "unknown", "refresh_hz": "unknown"}
+        )
+        collection["status_after"] = collection["status_before"]
+        collection.pop("metrics_polls")
+        collection.pop("trace")
+        report = diag_report.build_report(collection)
+        env = report["environment"]
+        for key in diag_report.ENVIRONMENT_KEYS:
+            self.assertIn(key, env)
+        self.assertEqual(env["backend"], "unknown")
+        self.assertEqual(env["refresh_hz"], "unknown")
+        self.assertEqual(env["gpu_class"], "unknown")
+        self.assertEqual(env["window_size"], "unknown")
+        self.assertEqual(env["session_class"], "unknown")
+        self.assertEqual(report["program"]["status"], "not_measured")
+        self.assertEqual(
+            report["program"]["segments"]["publish_to_paint"]["status"],
+            "not_measured",
+        )
+        self.assertEqual(report["presentmon"]["status"], "not_measured")
+        self.assertEqual(report["presentmon"]["reason"], "not_requested")
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
+        self.assertEqual(report["correlation"]["reason"], "presentmon_not_measured")
+
+    def test_refuses_attribution_on_instance_generation_timebase_and_swapchain(self):
+        # Instance/startup identity changed between observations.
+        collection = make_collection()
+        changed = dict(INSTANCE, pid=5555, start_id="5555-1700000000999999")
+        collection["status_after"] = make_status(instance=changed)
+        report = diag_report.build_report(collection)
+        self.assertFalse(report["instance_tracking"]["consistent"])
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
+        self.assertEqual(report["correlation"]["reason"], "instance_mismatch")
+
+        # Generation changed in the timeline.
+        collection = make_collection()
+        bad_sample = dict(collection["trace"]["stopped"]["samples"][1], generation=3)
+        collection["trace"]["stopped"]["samples"][1] = bad_sample
+        report = diag_report.build_report(collection, presentmon_csv=self._csv())
+        self.assertFalse(report["instance_tracking"]["generation_consistent"])
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
+        self.assertEqual(report["correlation"]["reason"], "generation_changed")
+
+        # Relative-time CSV without a trusted capture start anchor.
+        relative_headers = PM_HEADERS[:]
+        relative_headers[relative_headers.index("CPUStartQPCTime")] = "CPUStartTime"
+        relative_rows = []
+        for relative_ms in ("100", "500"):
+            row = pm_row()
+            row.pop("CPUStartQPCTime")
+            row["CPUStartTime"] = relative_ms
+            relative_rows.append(row)
+        relative_csv = encode_csv(
+            relative_rows, headers=relative_headers, bom=True
+        )
+        collection = make_collection()
+        report = diag_report.build_report(collection, presentmon_csv=relative_csv)
+        self.assertEqual(report["presentmon"]["window"]["timebase"], "unknown")
+        self.assertFalse(report["presentmon"]["window"]["applied"])
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
+        self.assertEqual(report["correlation"]["reason"], "timebase_unknown")
+
+        # Multiple swap chains are ambiguous without an explicit selector.
+        rows = [
+            pm_row(swapchain="0xAAA", qpc_ms="1100"),
+            pm_row(swapchain="0xBBB", qpc_ms="1200"),
+        ]
+        multi_csv = encode_csv(rows, bom=True)
+        collection = make_collection()
+        report = diag_report.build_report(collection, presentmon_csv=multi_csv)
+        self.assertEqual(report["presentmon"]["status"], "not_measured")
+        self.assertEqual(report["presentmon"]["reason"], "ambiguous_swapchain")
+        self.assertEqual(
+            report["presentmon"]["window_selection"]["status"], "ambiguous"
+        )
+        self.assertNotIn("0xAAA", json.dumps(report))
+        self.assertNotIn("0xBBB", json.dumps(report))
+        selected = diag_report.build_report(
+            collection, presentmon_csv=multi_csv, swapchain="0xBBB"
+        )
+        self.assertEqual(selected["presentmon"]["status"], "measured")
+        self.assertEqual(selected["presentmon"]["rows"]["matched"], 1)
+        self.assertNotIn("0xBBB", json.dumps(selected))
+
+        # Relative CSV with a trusted capture anchor and window is usable.
+        relative_headers = PM_HEADERS[:]
+        relative_headers[relative_headers.index("CPUStartQPCTime")] = "CPUStartTime"
+        relative_rows = []
+        for relative_ms, until in [("100", "8.0"), ("500", "9.0")]:
+            row = pm_row(until_displayed=until)
+            row.pop("CPUStartQPCTime")
+            row["CPUStartTime"] = relative_ms
+            relative_rows.append(row)
+        relative_csv = encode_csv(
+            relative_rows, headers=relative_headers, bom=True
+        )
+        collection = make_collection()
+        report = diag_report.build_report(
+            collection,
+            presentmon_csv=relative_csv,
+            presentmon_start_qpc_us=WINDOW_QPC_START_US,
+        )
+        self.assertEqual(
+            report["presentmon"]["window"]["timebase"],
+            "relative_to_capture_start",
+        )
+        self.assertTrue(report["presentmon"]["window"]["applied"])
+        self.assertEqual(report["presentmon"]["rows"]["matched"], 2)
+        self.assertTrue(report["correlation"]["same_window_aggregate"])
+
+    def test_missing_tool_permission_and_incomplete_csv_are_not_fatal(self):
+        collection = make_collection()
+        for state, reason in [
+            ("missing", "tool_missing"),
+            ("permission_denied", "tool_permission_denied"),
+        ]:
+            c = make_collection(
+                presentmon={
+                    "requested": True,
+                    "state": state,
+                    "started_at_ms": None,
+                    "started_qpc_us": None,
+                    "exit_code": None,
+                    "incomplete": False,
+                }
+            )
+            report = diag_report.build_report(c)
+            self.assertEqual(report["presentmon"]["status"], "not_measured")
+            self.assertEqual(report["presentmon"]["reason"], reason)
+            self.assertEqual(report["program"]["status"], "measured")
+            self.assertFalse(report["correlation"]["same_window_aggregate"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            missing_path = Path(directory) / "missing.csv"
+            report = diag_report.build_report(
+                collection, presentmon_path=missing_path
+            )
+            self.assertEqual(report["presentmon"]["reason"], "file_missing")
+            self.assertEqual(report["program"]["status"], "measured")
+
+        with mock.patch("builtins.open", side_effect=PermissionError("denied")):
+            report = diag_report.build_report(
+                collection, presentmon_path="ignored.csv"
+            )
+            self.assertEqual(report["presentmon"]["reason"], "permission_denied")
+
+        # Incomplete CSV: malformed trailing row plus reported capture disconnect.
+        text = encode_csv([pm_row(qpc_ms="1100")], bom=True).decode("utf-8-sig")
+        broken = ("\ufeff" + text + "touchweave-m0.exe,4321,broken\r\n").encode("utf-8")
+        c = make_collection(
+            presentmon={
+                "requested": True,
+                "state": "incomplete",
+                "started_at_ms": WINDOW_START_MS,
+                "started_qpc_us": WINDOW_QPC_START_US,
+                "exit_code": 3,
+                "incomplete": True,
+            }
+        )
+        report = diag_report.build_report(c, presentmon_csv=broken)
+        self.assertEqual(report["presentmon"]["status"], "partial")
+        self.assertIn(
+            report["presentmon"]["reason"],
+            ("incomplete_csv", "malformed_rows"),
+        )
+        self.assertEqual(report["presentmon"]["rows"]["matched"], 1)
+        self.assertEqual(report["presentmon"]["rows"]["malformed"], 1)
+        self.assertFalse(report["presentmon"]["file"]["complete"])
+        self.assertEqual(
+            report["presentmon"]["sections"]["submit_to_display_wait"]["samples"], 1
+        )
+        self.assertFalse(report["correlation"]["same_window_aggregate"])
+
+        # Negative/anomalous values are preserved and excluded from percentiles.
+        anomaly_csv = encode_csv(
+            [
+                pm_row(qpc_ms="1100", until_displayed="-3.5"),
+                pm_row(qpc_ms="1200", until_displayed="8.0"),
+            ],
+            bom=True,
+        )
+        report = diag_report.build_report(collection, presentmon_csv=anomaly_csv)
+        self.assertEqual(report["presentmon"]["status"], "partial")
+        self.assertEqual(
+            report["presentmon"]["sections"]["submit_to_display_wait"]["samples"], 1
+        )
+        self.assertEqual(
+            report["presentmon"]["sections"]["submit_to_display_wait"]["missing"]["negative"],
+            1,
+        )
+        anomalies = report["presentmon"]["sections"]["anomalies"]
+        self.assertEqual(anomalies["count"], 1)
+        self.assertEqual(anomalies["items"][0]["value"], -3.5)
+
+        # CLI report entry point exits 0 for missing/unreadable PresentMon data.
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            collection_path = directory / "collection.json"
+            collection_path.write_text(json.dumps(collection), encoding="utf-8")
+            out_path = directory / "report.json"
+            code = diag_report.main(
+                [
+                    "report",
+                    "--collection",
+                    str(collection_path),
+                    "--presentmon-csv",
+                    str(directory / "absent.csv"),
+                    "--out",
+                    str(out_path),
+                ]
+            )
+            self.assertEqual(code, 0)
+            written = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(written["schema"], "touchweave.diag.report.v1")
+            self.assertEqual(written["presentmon"]["reason"], "file_missing")
+
+
+class FakeClock:
+    def __init__(self, start=1000.0):
+        self.t = start
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += max(0.0, float(seconds))
+
+
+def envelope(command, data, session="sess"):
+    return {
+        "schema": "touchweave.diag.v1",
+        "ok": True,
+        "command": command,
+        "session": session,
+        "data": data,
+        "error": None,
+    }
+
+
+def error_envelope(command, code, session="sess"):
+    return {
+        "schema": "touchweave.diag.v1",
+        "ok": False,
+        "command": command,
+        "session": session,
+        "data": None,
+        "error": {"code": code, "message": "ignored private detail"},
+    }
+
+
+class FakeRunner:
+    def __init__(self, *, fail_metrics=None, trace_start_error=None, change_instance=None):
+        self.calls = []
+        self.fail_metrics = fail_metrics or {}
+        self.trace_start_error = trace_start_error
+        self.change_instance = change_instance
+        self.metrics_count = 0
+
+    def __call__(self, session, command, args, timeout_ms):
+        self.calls.append(command)
+        if command == "status":
+            data = make_status()
+            if self.change_instance and self.metrics_count >= 1:
+                changed = dict(INSTANCE, pid=5555, start_id="5555-1700000000999999")
+                data = make_status(instance=changed)
+            return envelope(command, data, session)
+        if command == "metrics":
+            self.metrics_count += 1
+            if self.metrics_count in self.fail_metrics:
+                return error_envelope(command, self.fail_metrics[self.metrics_count], session)
+            data = make_metrics()
+            if self.change_instance and self.metrics_count >= 2:
+                changed = dict(INSTANCE, pid=5555, start_id="5555-1700000000999999")
+                data = make_metrics(instance=changed)
+            return envelope(command, data, session)
+        if command == "trace-start":
+            if self.trace_start_error:
+                return error_envelope(command, self.trace_start_error, session)
+            return envelope(command, make_trace_start(), session)
+        if command == "trace-stop":
+            return envelope(command, make_trace_stop(), session)
+        raise AssertionError("unexpected CLI command %s" % command)
+
+
+class FakeProcess:
+    def __init__(self, argv, write_csv=None, exit_code=0):
+        self.argv = list(argv)
+        self.exit_code = exit_code
+        self.terminated = False
+        self.killed = False
+        self.write_csv = write_csv
+
+    def wait(self, timeout=None):
+        if "--output_file" in self.argv:
+            target = Path(self.argv[self.argv.index("--output_file") + 1])
+            if self.write_csv is not None:
+                target.write_bytes(self.write_csv)
+        return self.exit_code
+
+    def terminate(self):
+        self.terminated = True
+
+    def kill(self):
+        self.killed = True
+
+
+class SamplerTest(unittest.TestCase):
+    def test_launches_once_samples_in_background_and_exports_collection_and_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "collection.json"
+            report_out = root / "report.json"
+            clock = FakeClock()
+            runner = FakeRunner()
+            launched = []
+
+            def fake_popen(argv, **kwargs):
+                launched.append((list(argv), kwargs))
+                return FakeProcess(argv)
+
+            collection = diag_report.collect(
+                "TouchWeave-M0-test.exe",
+                session="sess",
+                offline=True,
+                duration=0.3,
+                poll_interval=0.1,
+                wait_ready=1.0,
+                startup_timeout=1.0,
+                presentmon_exe=str(root / "missing-PresentMon.exe"),
+                out_path=out,
+                report_out=report_out,
+                runner=runner,
+                popen=fake_popen,
+                sleep=clock.sleep,
+                clock=clock.monotonic,
+                wall_ms=lambda: WINDOW_START_MS + int((clock.t - 1000.0) * 1000),
+            )
+            self.assertEqual(len(launched), 1)
+            argv, kwargs = launched[0]
+            self.assertEqual(
+                argv, ["TouchWeave-M0-test.exe", "--diagnostics", "sess", "--offline"]
+            )
+            self.assertNotIn("shell", kwargs)
+            for forbidden in ("select", "capture", "stop", "back", "close"):
+                self.assertNotIn(forbidden, runner.calls)
+            self.assertIn("trace-start", runner.calls)
+            self.assertIn("trace-stop", runner.calls)
+            self.assertGreaterEqual(runner.calls.count("metrics"), 2)
+            self.assertGreaterEqual(runner.calls.count("status"), 2)
+
+            self.assertEqual(collection["schema"], "touchweave.diag.collection.v1")
+            self.assertTrue(collection["endpoint_reachable"])
+            self.assertEqual(collection["instance"]["pid"], 4321)
+            self.assertTrue(collection["instance_consistent"])
+            self.assertEqual(collection["trace"]["started"]["state"], "preview")
+            self.assertEqual(collection["trace"]["stopped"]["sample_count"], 3)
+            self.assertEqual(
+                collection["window"]["qpc_started_us"], WINDOW_QPC_START_US
+            )
+            self.assertEqual(
+                collection["window"]["qpc_stopped_us"], WINDOW_QPC_STOP_US
+            )
+            self.assertEqual(collection["presentmon"]["state"], "missing")
+            self.assertGreaterEqual(len(collection["metrics_polls"]), 2)
+            self.assertTrue(all(p["data"] is not None for p in collection["metrics_polls"]))
+
+            text = out.read_text(encoding="utf-8")
+            self.assertNotIn(str(root), text)
+            self.assertNotIn("missing-PresentMon", text)
+            written = json.loads(text)
+            self.assertEqual(written["schema"], "touchweave.diag.collection.v1")
+            report = json.loads(report_out.read_text(encoding="utf-8"))
+            self.assertEqual(report["schema"], "touchweave.diag.report.v1")
+            self.assertEqual(report["program"]["status"], "measured")
+            self.assertEqual(report["presentmon"]["status"], "not_measured")
+            self.assertEqual(report["presentmon"]["reason"], "tool_missing")
+            self.assertFalse(report["correlation"]["same_window_aggregate"])
+            report_text = report_out.read_text(encoding="utf-8")
+            self.assertNotIn(str(root), report_text)
+            self.assertNotIn("missing-PresentMon", report_text)
+
+    def test_attaches_captures_presentmon_for_gui_pid_and_builds_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pm_exe = root / "PresentMon.exe"
+            pm_exe.write_bytes(b"not a real executable")
+            clock = FakeClock()
+            runner = FakeRunner()
+            pm_launches = []
+
+            csv_data = encode_csv(
+                [
+                    pm_row(qpc_ms=str(WINDOW_QPC_START_US // 1000 + 100)),
+                    pm_row(
+                        qpc_ms=str(WINDOW_QPC_START_US // 1000 + 200),
+                        until_displayed="12,5",
+                        displayed_time="16,7",
+                    ),
+                    pm_row(
+                        qpc_ms=str(WINDOW_QPC_START_US // 1000 + 300),
+                        until_displayed="NA",
+                        displayed_time="NA",
+                        between_display_change="",
+                    ),
+                ],
+                bom=True,
+            )
+
+            def fake_popen(argv, **kwargs):
+                if "--process_id" in argv:
+                    pm_launches.append((list(argv), kwargs))
+                    return FakeProcess(argv, write_csv=csv_data, exit_code=0)
+                raise AssertionError("attach mode must not launch the GUI")
+
+            out = root / "collection.json"
+            report_out = root / "report.json"
+            collection = diag_report.collect(
+                "TouchWeave-M0-test.exe",
+                session="sess",
+                attach=True,
+                duration=0.3,
+                poll_interval=0.1,
+                wait_ready=1.0,
+                startup_timeout=1.0,
+                presentmon_exe=str(pm_exe),
+                presentmon_dir=root,
+                out_path=out,
+                report_out=report_out,
+                runner=runner,
+                popen=fake_popen,
+                sleep=clock.sleep,
+                clock=clock.monotonic,
+                wall_ms=lambda: WINDOW_START_MS + int((clock.t - 1000.0) * 1000),
+            )
+            self.assertEqual(len(pm_launches), 1)
+            argv, kwargs = pm_launches[0]
+            self.assertEqual(argv[argv.index("--process_id") + 1], "4321")
+            self.assertIn("--terminate_after_timed", argv)
+            self.assertIn("--qpc_time_ms", argv)
+            self.assertIn("--no_console_stats", argv)
+            self.assertIn("--session_name", argv)
+            self.assertNotIn("--stop_existing_session", argv)
+            self.assertNotIn("--terminate_existing_session", argv)
+            self.assertIn("--timed", argv)
+            self.assertEqual(collection["presentmon"]["state"], "captured")
+            self.assertFalse(collection["presentmon"]["incomplete"])
+            self.assertNotIn(str(root), out.read_text(encoding="utf-8"))
+            self.assertNotIn("PresentMon.exe", out.read_text(encoding="utf-8"))
+            report = json.loads(report_out.read_text(encoding="utf-8"))
+            self.assertEqual(report["presentmon"]["status"], "measured")
+            self.assertEqual(report["presentmon"]["rows"]["matched"], 3)
+            self.assertEqual(
+                report["presentmon"]["sections"]["undisplayed"]["rows"], 1
+            )
+            self.assertTrue(report["correlation"]["same_window_aggregate"])
+            self.assertIsNone(report["correlation"]["reason"])
+            report_text = report_out.read_text(encoding="utf-8")
+            self.assertNotIn(str(root), report_text)
+            self.assertNotIn("0xAAA", report_text)
+
+    def test_cli_errors_trace_active_and_presentmon_permission_do_not_block_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pm_exe = root / "PresentMon.exe"
+            pm_exe.write_bytes(b"x")
+            clock = FakeClock()
+            runner = FakeRunner(fail_metrics={2: "timeout"}, trace_start_error="trace_active")
+
+            def denied_popen(argv, **kwargs):
+                raise PermissionError("denied")
+
+            out = root / "collection.json"
+            report_out = root / "report.md"
+            collection = diag_report.collect(
+                "TouchWeave-M0-test.exe",
+                session="sess",
+                attach=True,
+                duration=0.3,
+                poll_interval=0.1,
+                wait_ready=1.0,
+                startup_timeout=1.0,
+                presentmon_exe=str(pm_exe),
+                presentmon_dir=root,
+                out_path=out,
+                report_out=report_out,
+                report_format="markdown",
+                runner=runner,
+                popen=denied_popen,
+                sleep=clock.sleep,
+                clock=clock.monotonic,
+                wall_ms=lambda: WINDOW_START_MS + int((clock.t - 1000.0) * 1000),
+            )
+            self.assertTrue(collection["endpoint_reachable"])
+            self.assertEqual(collection["presentmon"]["state"], "permission_denied")
+            codes = {(e["stage"], e["code"]) for e in collection["errors"]}
+            self.assertIn(("metrics", "timeout"), codes)
+            self.assertIn(("trace_start", "trace_active"), codes)
+            self.assertIn(("presentmon", "permission_denied"), codes)
+            self.assertNotIn("trace-stop", runner.calls)
+            collection_text = out.read_text(encoding="utf-8")
+            self.assertNotIn("ignored private detail", collection_text)
+            self.assertNotIn('"message":', collection_text)
+            self.assertTrue(any(not p["ok"] for p in collection["metrics_polls"]))
+            markdown = report_out.read_text(encoding="utf-8")
+            self.assertIn("TouchWeave diagnostics report", markdown)
+            self.assertIn("not_measured", markdown)
+            self.assertNotIn("ignored private detail", markdown)
+            self.assertNotIn(str(root), markdown)
+
+    def test_instance_change_is_tracked_and_report_refuses_attribution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            clock = FakeClock()
+            runner = FakeRunner(change_instance=True)
+            out = root / "collection.json"
+            report_out = root / "report.json"
+            collection = diag_report.collect(
+                "TouchWeave-M0-test.exe",
+                session="sess",
+                attach=True,
+                duration=0.2,
+                poll_interval=0.1,
+                wait_ready=1.0,
+                startup_timeout=1.0,
+                out_path=out,
+                report_out=report_out,
+                runner=runner,
+                sleep=clock.sleep,
+                clock=clock.monotonic,
+                wall_ms=lambda: WINDOW_START_MS + int((clock.t - 1000.0) * 1000),
+            )
+            self.assertFalse(collection["instance_consistent"])
+            self.assertIn(
+                ("instance", "instance_changed"),
+                {(e["stage"], e["code"]) for e in collection["errors"]},
+            )
+            report = json.loads(report_out.read_text(encoding="utf-8"))
+            self.assertFalse(report["instance_tracking"]["consistent"])
+            self.assertFalse(report["correlation"]["same_window_aggregate"])
+            self.assertEqual(report["correlation"]["reason"], "instance_mismatch")
+
+    def test_cli_subprocess_wrapper_uses_no_shell_and_sanitizes_errors(self):
+        completed = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=b'{"schema":"touchweave.diag.v1","ok":true,"command":"status","session":"s","data":{"state":"home"},"error":null}\n',
+            stderr=b"",
+        )
+        with mock.patch("diag_report.subprocess.run", return_value=completed) as run:
+            result = diag_report.invoke_cli(
+                "TouchWeave.exe", "s", "status", timeout_ms=1500
+            )
+        self.assertTrue(result["ok"])
+        argv = run.call_args.args[0]
+        self.assertEqual(
+            argv,
+            ["TouchWeave.exe", "--cli", "s", "--timeout-ms", "1500", "status"],
+        )
+        self.assertNotIn("shell", run.call_args.kwargs)
+
+        rejected = subprocess.CompletedProcess(
+            args=[],
+            returncode=5,
+            stdout=b'{"schema":"touchweave.diag.v1","ok":false,"command":"status","session":"s","data":null,"error":{"code":"unknown_target","message":"private C:\\\\secret"}}',
+            stderr=b"",
+        )
+        with mock.patch("diag_report.subprocess.run", return_value=rejected):
+            result = diag_report.invoke_cli(
+                "TouchWeave.exe", "s", "status", timeout_ms=1500
+            )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "unknown_target")
+        self.assertNotIn("private", json.dumps(result))
+
+        with mock.patch("diag_report.subprocess.run", side_effect=subprocess.TimeoutExpired("x", 1)):
+            result = diag_report.invoke_cli(
+                "TouchWeave.exe", "s", "metrics", timeout_ms=1500
+            )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "timeout")
+
+        # Usage errors for the sample entry point.
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            self.assertEqual(
+                diag_report.main(
+                    [
+                        "sample",
+                        "--exe",
+                        "x.exe",
+                        "--attach",
+                        "--out",
+                        str(directory / "c.json"),
+                    ]
+                ),
+                2,
+            )
+            self.assertEqual(
+                diag_report.main(
+                    [
+                        "sample",
+                        "--exe",
+                        "x.exe",
+                        "--session",
+                        "s",
+                        "--duration",
+                        "0",
+                        "--out",
+                        str(directory / "c.json"),
+                    ]
+                ),
+                2,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
