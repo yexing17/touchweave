@@ -2,6 +2,7 @@
 mod adb;
 mod alt;
 mod diag;
+mod experiment;
 mod input;
 mod latency;
 mod paint;
@@ -189,6 +190,7 @@ fn main() -> eframe::Result {
                 offline,
                 state,
                 devices: vec![],
+                target: None,
                 scan: None,
                 last_scan: None,
                 session: None,
@@ -228,6 +230,12 @@ fn main() -> eframe::Result {
                 diag_enabled,
                 latency: None,
                 latency_trace_active: false,
+                switch: experiment::SwitchController::new(experiment::ExperimentConfig::default()),
+                switch_cleanup: None,
+                switch_cleanup_check_error: false,
+                switch_note: String::new(),
+                switch_panel: false,
+                switch_preview_grace: false,
             }))
         }),
     );
@@ -454,6 +462,26 @@ fn quality_panel(
 }
 
 type Scan = mpsc::Receiver<std::io::Result<Vec<adb::Device>>>;
+#[derive(Clone)]
+enum Target {
+    Demo,
+    Device(adb::Device),
+}
+impl Target {
+    fn link(&self) -> experiment::Link {
+        match self {
+            Target::Demo => experiment::Link::Demo,
+            Target::Device(device) if device.usb => experiment::Link::Usb,
+            Target::Device(_) => experiment::Link::Wireless,
+        }
+    }
+    fn device(&self) -> Option<adb::Device> {
+        match self {
+            Target::Demo => None,
+            Target::Device(device) => Some(device.clone()),
+        }
+    }
+}
 struct Desktop {
     dir: PathBuf,
     boot: Instant,
@@ -462,6 +490,7 @@ struct Desktop {
     offline: bool,
     state: egui_wgpu::RenderState,
     devices: Vec<adb::Device>,
+    target: Option<Target>,
     scan: Option<Scan>,
     last_scan: Option<Instant>,
     session: Option<Session>,
@@ -501,6 +530,12 @@ struct Desktop {
     diag_enabled: bool,
     latency: Option<Arc<latency::LatencyRecorder>>,
     latency_trace_active: bool,
+    switch: experiment::SwitchController,
+    switch_cleanup: Option<session::SessionWatch>,
+    switch_cleanup_check_error: bool,
+    switch_note: String,
+    switch_panel: bool,
+    switch_preview_grace: bool,
 }
 impl Desktop {
     fn discover(&mut self, ctx: &egui::Context) {
@@ -552,6 +587,12 @@ impl Desktop {
         if let Some(s) = &self.session {
             self.draining.push(s.watch());
         }
+        if let Some(watch) = self.switch_cleanup.take() {
+            self.draining.push(watch);
+        }
+        self.switch.abort();
+        self.switch_note.clear();
+        self.switch_preview_grace = false;
         self.title = d
             .as_ref()
             .map(|d| d.name.clone())
@@ -574,17 +615,28 @@ impl Desktop {
         self.frozen = false;
         self.show_keys = true;
         self.scan = None;
-        let bitrate = d.as_ref().map_or(VideoBitrate::Mbps8, |d| {
-            bitrate_for(d.usb, self.usb_bitrate, self.wifi_bitrate)
-        });
+        let target = match &d {
+            Some(device) => Target::Device(device.clone()),
+            None => Target::Demo,
+        };
+        let link = target.link();
+        self.target = Some(target);
         let resolution = resolution.unwrap_or(self.resolution);
+        let config = experiment::ExperimentConfig {
+            preset: experiment::ExperimentPreset::Baseline,
+            resolution,
+            usb_bitrate: self.usb_bitrate,
+            wifi_bitrate: self.wifi_bitrate,
+        };
+        let plan = config.plan(link);
+        self.switch.establish(config);
         self.diag_generation = self.diag_generation.saturating_add(1);
         self.diag_current = Some(match &d {
             Some(device) => diag::DeviceEntry::new(device.transport, &device.status, device.usb),
             None => diag::DeviceEntry::demo(),
         });
-        self.diag_bitrate_mbps = Some(bitrate.mbps());
-        self.diag_max_size = Some(resolution.max_size());
+        self.diag_bitrate_mbps = Some(plan.bitrate.mbps());
+        self.diag_max_size = Some(plan.resolution.max_size());
         self.latency = if self.diag_enabled {
             let recorder = Arc::new(latency::LatencyRecorder::new());
             if self.latency_trace_active {
@@ -598,11 +650,11 @@ impl Desktop {
             ctx.clone(),
             self.dir.clone(),
             d,
-            bitrate,
-            resolution,
+            plan.bitrate,
+            plan.resolution,
             self.latency.clone(),
         ));
-        self.draining.retain(|watch| !watch.finished());
+        self.draining.retain(|watch| !watch.fully_finished());
         ctx.request_repaint();
     }
     fn stop(&mut self) {
@@ -620,6 +672,14 @@ impl Desktop {
         if let Some(s) = &self.session {
             self.draining.push(s.watch());
         }
+        if let Some(watch) = self.switch_cleanup.take() {
+            self.draining.push(watch);
+        }
+        self.switch.abort();
+        self.switch_note.clear();
+        self.switch_panel = false;
+        self.switch_preview_grace = false;
+        self.target = None;
         self.session.take();
         self.frame = None;
         self.frame_seq = 0;
@@ -627,7 +687,320 @@ impl Desktop {
         self.devices.clear();
         self.last_scan = None;
         self.latency = None;
+        self.draining.retain(|watch| !watch.fully_finished());
         paint::VideoPaint::clear(&self.state);
+    }
+    fn request_experiment(&mut self, ctx: &egui::Context, candidate: experiment::ExperimentConfig) {
+        if self.session.is_none() && !self.switch.is_switching() {
+            return;
+        }
+        if self.switch.is_switching() {
+            self.switch_note = experiment::SwitchError::Busy.message().to_owned();
+            return;
+        }
+        // Changing an experiment setting stops sending first; a trusted live
+        // session then releases only contacts that were actually written.
+        self.stop();
+        let health = match self.session.as_ref() {
+            Some(session) if session.snapshot().3.is_some() => {
+                experiment::ReleaseHealth::ConnectionLost
+            }
+            Some(_) => experiment::ReleaseHealth::Trusted,
+            None => experiment::ReleaseHealth::ConnectionLost,
+        };
+        match self
+            .switch
+            .request(candidate, experiment::Capabilities::default(), health)
+        {
+            experiment::RequestOutcome::Rejected(error) => {
+                self.switch_note = error.message().to_owned();
+            }
+            experiment::RequestOutcome::Started { .. } => {
+                self.begin_cleanup_for_session(true);
+                self.switch_note = "正在停止并释放触点，等待旧会话收尾…".to_owned();
+            }
+        }
+        ctx.request_repaint();
+    }
+    fn cancel_experiment_switch(&mut self, ctx: &egui::Context) {
+        let Some(token) = self.switch.phase().token() else {
+            return;
+        };
+        let was_releasing = matches!(self.switch.phase(), experiment::Phase::Releasing { .. });
+        match self.switch.cancel(token) {
+            experiment::CancelOutcome::Fallback { .. } => {
+                if self.session.is_some() {
+                    self.begin_cleanup_for_session(was_releasing);
+                }
+                self.switch_note = "已取消切换，等待收尾后回到原稳定配置的只读预览…".to_owned();
+            }
+            experiment::CancelOutcome::Ignored => {
+                if matches!(self.switch.phase(), experiment::Phase::Fallback { .. }) {
+                    self.switch_note = "正在回退原稳定配置，请稍候…".to_owned();
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+    fn begin_cleanup_for_session(&mut self, check_error: bool) {
+        let _ = self.input.stop();
+        self.alt.stop();
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        let watch = session.watch();
+        self.frame = None;
+        self.frame_seq = 0;
+        self.frames = 0;
+        self.first = None;
+        self.previous_focus = false;
+        self.switch_preview_grace = false;
+        drop(session);
+        self.switch_cleanup = Some(watch);
+        self.switch_cleanup_check_error = check_error;
+    }
+    fn start_switched_session(
+        &mut self,
+        ctx: &egui::Context,
+        config: experiment::ExperimentConfig,
+    ) {
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        let plan = config.plan(target.link());
+        let device = target.device();
+        let _ = self.input.stop();
+        self.alt.stop();
+        self.frames = 0;
+        self.first = None;
+        self.epoch = 0;
+        self.frame = None;
+        self.frame_seq = 0;
+        self.paint_stats = Arc::new(paint::PaintStats::default());
+        self.stat_at = Instant::now();
+        self.stat_decoded = 0;
+        self.stat_painted = 0;
+        self.stat_text.clear();
+        self.reset_stats = false;
+        self.frame_shown = Default::default();
+        self.previous_focus = false;
+        self.frozen = false;
+        self.note.clear();
+        // Calibration (`layout`), label and key visibility survive the switch.
+        self.switch_preview_grace = true;
+        self.diag_generation = self.diag_generation.saturating_add(1);
+        self.diag_current = Some(match &device {
+            Some(device) => diag::DeviceEntry::new(device.transport, &device.status, device.usb),
+            None => diag::DeviceEntry::demo(),
+        });
+        self.diag_bitrate_mbps = Some(plan.bitrate.mbps());
+        self.diag_max_size = Some(plan.resolution.max_size());
+        self.latency = if self.diag_enabled {
+            let recorder = Arc::new(latency::LatencyRecorder::new());
+            if self.latency_trace_active {
+                recorder.start_trace();
+            }
+            Some(recorder)
+        } else {
+            None
+        };
+        self.session = Some(Session::start(
+            ctx.clone(),
+            self.dir.clone(),
+            device,
+            plan.bitrate,
+            plan.resolution,
+            self.latency.clone(),
+        ));
+        ctx.request_repaint();
+    }
+    fn poll_experiment_switch(&mut self, ctx: &egui::Context) {
+        if self.switch_cleanup.is_some() {
+            let (finished, watch_error) = {
+                let watch = self.switch_cleanup.as_ref().unwrap();
+                (watch.fully_finished(), watch.error())
+            };
+            if !finished {
+                return;
+            }
+            let check_error = self.switch_cleanup_check_error;
+            self.switch_cleanup = None;
+            self.switch_cleanup_check_error = false;
+            let error = if check_error { watch_error } else { None };
+            match self.switch.phase().clone() {
+                experiment::Phase::Releasing { token, .. } => {
+                    if let Some(error) = error {
+                        let _ = self.switch.failed(token, error);
+                        self.switch_note = "连接在停止或收尾时出错，请检查手机残留触点并返回设备列表重新选择；原稳定配置已保留。".to_owned();
+                        return;
+                    }
+                    match self.switch.release_settled(token) {
+                        experiment::SettleOutcome::Start { config, .. } => {
+                            self.switch_note = format!("正在重开设备（{}）…", config.summary());
+                        }
+                        experiment::SettleOutcome::Ignored => {}
+                    }
+                }
+                experiment::Phase::Fallback { token, reason } => {
+                    if let Some(error) = error {
+                        let _ = self.switch.failed(token, error.clone());
+                        self.switch_note = format!(
+                            "实验配置未生效（{reason}），回退原稳定配置时连接失败：{error}。请检查手机残留触点并返回设备列表重新选择；原稳定配置已保留。"
+                        );
+                        return;
+                    }
+                    self.switch_note = format!("正在回退原稳定配置（{reason}）…");
+                }
+                experiment::Phase::Opening { token, .. } => {
+                    if let Some(error) = error {
+                        let _ = self.switch.failed(token, error);
+                        self.switch_note = "实验配置收尾失败，请检查手机残留触点并返回设备列表重新选择；原稳定配置已保留。".to_owned();
+                        return;
+                    }
+                }
+                experiment::Phase::Stable => {}
+            }
+        }
+        match self.switch.phase().clone() {
+            experiment::Phase::Opening { candidate, .. } if self.session.is_none() => {
+                self.start_switched_session(ctx, candidate);
+                self.switch_note = format!("正在打开实验配置（{}）…", candidate.summary());
+                return;
+            }
+            experiment::Phase::Fallback { reason, .. } if self.session.is_none() => {
+                let stable = self.switch.stable();
+                self.start_switched_session(ctx, stable);
+                self.switch_note = format!("正在回退原稳定配置（{reason}）…");
+                return;
+            }
+            experiment::Phase::Releasing { token, .. }
+                if self.session.is_none() && self.switch_cleanup.is_none() =>
+            {
+                if matches!(
+                    self.switch.release_settled(token),
+                    experiment::SettleOutcome::Start { .. }
+                ) {
+                    ctx.request_repaint();
+                }
+                return;
+            }
+            _ => {}
+        }
+        match self.switch.phase().clone() {
+            experiment::Phase::Opening { token, .. } => {
+                let snapshot = self.session.as_ref().map(|session| session.snapshot());
+                if let Some((_, _, count, error)) = snapshot {
+                    if count > 0 {
+                        if matches!(
+                            self.switch.ready(token),
+                            experiment::ReadyOutcome::Candidate { .. }
+                        ) {
+                            self.switch_note = format!(
+                                "已切换至{}，仅只读预览；重新接管需新的操作。",
+                                self.switch.active().summary()
+                            );
+                        }
+                    } else if let Some(error) = error {
+                        match self.switch.failed(token, error) {
+                            experiment::FailureOutcome::Fallback { reason, .. } => {
+                                self.begin_cleanup_for_session(false);
+                                self.switch_note =
+                                    format!("实验配置启动失败（{reason}），正在回退原稳定配置…");
+                            }
+                            experiment::FailureOutcome::Final { error, .. } => {
+                                self.switch_note =
+                                    format!("实验配置启动失败（{error}）；原稳定配置已保留。");
+                            }
+                            experiment::FailureOutcome::Ignored => {}
+                        }
+                    }
+                }
+            }
+            experiment::Phase::Fallback { token, reason } => {
+                let snapshot = self.session.as_ref().map(|session| session.snapshot());
+                if let Some((_, _, count, error)) = snapshot {
+                    if count > 0 {
+                        if matches!(
+                            self.switch.ready(token),
+                            experiment::ReadyOutcome::Fallback { .. }
+                        ) {
+                            self.switch_note = format!(
+                                "实验配置未生效（{reason}），已回退原稳定配置，仅只读预览；重新接管需新的操作。"
+                            );
+                        }
+                    } else if let Some(error) = error {
+                        if let experiment::FailureOutcome::Final { error, .. } =
+                            self.switch.failed(token, error.clone())
+                        {
+                            self.switch_note = format!(
+                                "实验配置未生效（{reason}），回退原稳定配置也失败：{error}。已保留原稳定配置，请检查连接并返回重选。"
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn switch_view(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut leave = false;
+        let mut cancel = false;
+        let switching = self.switch.is_switching();
+        let fallback = matches!(self.switch.phase(), experiment::Phase::Fallback { .. });
+        let phase_text = match self.switch.phase() {
+            experiment::Phase::Releasing { .. } => "正在停止并释放触点…",
+            experiment::Phase::Opening { .. } => "正在重开设备…",
+            experiment::Phase::Fallback { .. } => "正在回退原稳定配置…",
+            experiment::Phase::Stable => "切换未完成",
+        };
+        ui.add_space(24.);
+        ui.horizontal(|ui| {
+            if ui.button("‹  设备").clicked() {
+                leave = true;
+            }
+            ui.strong(if self.title.is_empty() {
+                "实验配置"
+            } else {
+                &self.title
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if switching && !fallback && ui.add(primary("取消切换")).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if leave {
+            self.back();
+            return;
+        }
+        if cancel {
+            self.cancel_experiment_switch(&ctx);
+            return;
+        }
+        let stop = stop_requested(&ctx);
+        let focused = ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
+        if switching && !fallback && (stop || !focused) {
+            self.cancel_experiment_switch(&ctx);
+            return;
+        }
+        ui.add_space(20.);
+        card().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.strong(phase_text);
+            ui.label(RichText::new(&self.switch_note).color(MUTED));
+            ui.label(format!("原稳定配置  {}", self.switch.stable().summary()));
+            ui.label(format!("当前配置  {}", self.switch.active().summary()));
+            ui.label(
+                RichText::new("按键与标定保持；重新打开后仅为只读预览，重新接管需新的操作。")
+                    .color(MUTED),
+            );
+        });
+        if switching {
+            ui.add_space(14.);
+            ui.spinner();
+        }
+        ctx.request_repaint_after(Duration::from_millis(30));
     }
     fn home(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -752,7 +1125,7 @@ impl Desktop {
     }
     fn workspace(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.draining.retain(|watch| !watch.finished());
+        self.draining.retain(|watch| !watch.fully_finished());
         let prior_draining = !self.draining.is_empty();
         let s = self.session.as_ref().unwrap();
         let demo = s.demo;
@@ -797,9 +1170,21 @@ impl Desktop {
         let focused = ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
         let stop = stop_requested(&ctx);
         let shown = self.frame_shown.load(std::sync::atomic::Ordering::Acquire);
+        if self.switch_preview_grace && shown {
+            self.switch_preview_grace = false;
+        }
+        if stop && self.switch.is_switching() {
+            self.cancel_experiment_switch(&ctx);
+            return;
+        }
         let mut pending_cancel = false;
         match interrupt_action(stop, focused, shown) {
-            Interrupt::CancelPending if !demo && error.is_none() => {
+            Interrupt::CancelPending
+                if !demo
+                    && error.is_none()
+                    && !self.switch.is_switching()
+                    && !self.switch_preview_grace =>
+            {
                 self.session
                     .as_ref()
                     .unwrap()
@@ -834,7 +1219,10 @@ impl Desktop {
         let mut take = false;
         let was_armed = self.input.armed();
         let mut leave = false;
-        let settled = !self.session.as_ref().unwrap().stop_pending() && !prior_draining;
+        let settled = !self.session.as_ref().unwrap().stop_pending()
+            && !prior_draining
+            && !self.switch.is_switching()
+            && self.switch_cleanup.is_none();
         let can_arm = can_take_over(
             self.frame_shown.load(std::sync::atomic::Ordering::Acquire),
             focused,
@@ -901,10 +1289,107 @@ impl Desktop {
                 if !self.frozen {
                     ui.checkbox(&mut self.show_keys, "键帽");
                 }
+                if ui
+                    .button(if self.switch_panel {
+                        "收起实验配置"
+                    } else {
+                        "实验配置"
+                    })
+                    .clicked()
+                {
+                    self.switch_panel = !self.switch_panel;
+                }
             });
         });
         if leave {
             self.back();
+            return;
+        }
+        let mut switch_request = None;
+        let mut switch_cancel = false;
+        if self.switch_panel {
+            let stable = self.switch.stable();
+            let active = self.switch.active();
+            let switching = self.switch.is_switching();
+            let fallback = matches!(self.switch.phase(), experiment::Phase::Fallback { .. });
+            let native = experiment::ExperimentConfig {
+                preset: experiment::ExperimentPreset::Baseline,
+                resolution: VideoResolution::Native,
+                ..stable
+            };
+            let wide = experiment::ExperimentConfig {
+                preset: experiment::ExperimentPreset::Baseline,
+                resolution: VideoResolution::LongEdge1600,
+                ..stable
+            };
+            card().inner_margin(8).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("实验配置").strong());
+                    ui.label(
+                        RichText::new(format!("当前 {}", active.summary()))
+                            .size(13.)
+                            .color(BLUE)
+                            .strong(),
+                    );
+                    ui.label(
+                        RichText::new(format!("原稳定 {}", stable.summary()))
+                            .size(13.)
+                            .color(MUTED),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(!switching, Button::new("稳定配置"))
+                        .on_hover_text("明确重开原稳定配置，仅只读预览")
+                        .clicked()
+                    {
+                        switch_request = Some(stable);
+                    }
+                    if ui
+                        .add_enabled(!switching, Button::new("原生"))
+                        .on_hover_text("原生分辨率（默认）")
+                        .clicked()
+                    {
+                        switch_request = Some(native);
+                    }
+                    if ui
+                        .add_enabled(!switching, Button::new("长边 ≤1600"))
+                        .on_hover_text("主动选择长边 1600，小字会变软")
+                        .clicked()
+                    {
+                        switch_request = Some(wide);
+                    }
+                    if switching && !fallback && ui.button("取消切换").clicked() {
+                        switch_cancel = true;
+                    }
+                });
+                if !self.switch_note.is_empty() {
+                    ui.label(RichText::new(&self.switch_note).size(13.).color(MUTED));
+                } else if !switching {
+                    ui.label(
+                        RichText::new(
+                            "改设置会先停止并释放当前触点，再重开为只读预览；原稳定配置保留。",
+                        )
+                        .size(13.)
+                        .color(MUTED),
+                    );
+                }
+                if switching {
+                    ui.label(
+                        RichText::new("切换中：已停止输入，等待旧会话收尾并仅回到只读预览。")
+                            .size(13.)
+                            .color(MUTED),
+                    );
+                }
+            });
+        }
+        if switch_cancel {
+            self.cancel_experiment_switch(&ctx);
+            return;
+        }
+        if let Some(candidate) = switch_request {
+            self.request_experiment(&ctx, candidate);
             return;
         }
         if let Some(error) = error {
@@ -1080,6 +1565,9 @@ impl Desktop {
             ));
             ui.label(&self.note);
         });
+        if !self.switch_note.is_empty() {
+            ui.label(RichText::new(&self.switch_note).size(13.).color(MUTED));
+        }
         if !self.stat_text.is_empty() {
             ui.label(RichText::new(&self.stat_text).small().color(MUTED));
         }
@@ -1273,6 +1761,9 @@ impl diag::Host for DiagHost<'_> {
         })
     }
     fn select_target(&mut self, target: &str, max_size: Option<u32>) -> Result<(), diag::CmdError> {
+        if self.desktop.switch.is_switching() || self.desktop.switch_cleanup.is_some() {
+            return Err(diag::CmdError::new("busy", "experiment switch in progress"));
+        }
         let resolution = match max_size {
             Some(value) => Some(
                 VideoResolution::from_max_size(value)
@@ -1367,13 +1858,16 @@ impl eframe::App for Desktop {
             runtime.poll(&mut host);
             self.diag = Some(runtime);
         }
+        self.poll_experiment_switch(ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(20))
             .show(ctx, |ui| {
-                if self.session.is_none() {
-                    self.home(ui);
-                } else {
+                if self.session.is_some() {
                     self.workspace(ui);
+                } else if self.target.is_some() {
+                    self.switch_view(ui);
+                } else {
+                    self.home(ui);
                 }
             });
         if self.smoke {

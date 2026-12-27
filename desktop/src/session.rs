@@ -46,10 +46,19 @@ pub struct SessionWatch {
 }
 impl SessionWatch {
     /// True once old input releases are applied or the old session has fully ended.
+    #[allow(dead_code)]
     pub fn finished(&self) -> bool {
         self.state.done.load(Ordering::Acquire)
             || self.state.stop_applied.load(Ordering::Acquire)
                 >= self.state.stop_gen.load(Ordering::Acquire)
+    }
+    /// True only after the background worker has returned, including cleanup.
+    pub fn fully_finished(&self) -> bool {
+        self.state.done.load(Ordering::Acquire)
+    }
+    /// First recorded session error, observed without mutating old state.
+    pub fn error(&self) -> Option<String> {
+        self.state.latest.lock().unwrap().error.clone()
     }
 }
 impl Shared {
@@ -311,13 +320,15 @@ impl Drop for Session {
         // immediately; a live session releases only contacts that were actually
         // written, then cleans up on the worker thread so the UI never waits for ADB
         // or sockets. Queued touches that were never sent are discarded by generation.
-        self.tx.take();
+        // Mark the stop before closing the sender so the worker cannot race a queued
+        // touch past the stop request.
         let count = self.state.latest.lock().unwrap().count;
         if self.demo || count == 0 {
             self.state.cancel.store(true, Ordering::Release);
         } else if !self.state.canceled() {
             self.state.stop_gen.fetch_add(1, Ordering::AcqRel);
         }
+        self.tx.take();
         self.worker.take();
     }
 }
@@ -396,6 +407,16 @@ fn pump_loop(
     waiting: Instant,
     first_frame_timeout: Duration,
 ) -> io::Result<()> {
+    pump_loop_observed(shared, rx, out, waiting, first_frame_timeout, |_, _| {})
+}
+fn pump_loop_observed(
+    shared: &Shared,
+    rx: &mpsc::Receiver<Queued>,
+    out: &mut impl Write,
+    waiting: Instant,
+    first_frame_timeout: Duration,
+    mut received: impl FnMut(&Shared, &Queued),
+) -> io::Result<()> {
     let mut handled_gen = 0u64;
     let mut active = Vec::new();
     let mut closed = false;
@@ -413,10 +434,16 @@ fn pump_loop(
         }
         match rx.recv_timeout(Duration::from_millis(10)) {
             Ok(message) => {
+                received(shared, &message);
                 if shared.canceled() {
                     break;
                 }
-                if message.generation != handled_gen {
+                // A stop requested after the message was queued (or while it sat
+                // in the channel) wins over that queued touch: discard it and let
+                // the loop head release only contacts that were actually written.
+                if message.generation != handled_gen
+                    || shared.stop_gen.load(Ordering::Acquire) != handled_gen
+                {
                     continue;
                 }
                 if shared.latest.lock().unwrap().epoch != message.epoch {
@@ -514,6 +541,57 @@ pub fn bench(path: &PathBuf, dir: &std::path::Path) -> io::Result<String> {
         first.as_secs_f64() * 1000.,
         count as f64 / start.elapsed().as_secs_f64()
     ))
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    fn asset_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/m0-win64")
+    }
+    fn fake_frame() -> Frame {
+        Frame::from_planes([2, 2], 0, [vec![16; 4], vec![128], vec![128]])
+    }
+    pub(crate) fn launch_loopback(
+        video: std::net::TcpStream,
+        control: std::net::TcpStream,
+    ) -> Session {
+        let dir = asset_dir();
+        Session::launch(
+            Context::default(),
+            Instant::now(),
+            false,
+            move |shared, rx| {
+                assert!(shared.publish(Some(fake_frame())));
+                pump(shared, &dir, video, control, rx)
+            },
+        )
+    }
+    pub(crate) fn launch_failed(message: &'static str) -> Session {
+        Session::launch(
+            Context::default(),
+            Instant::now(),
+            false,
+            move |shared, _| {
+                shared.fail(message.to_owned());
+                Ok(())
+            },
+        )
+    }
+    pub(crate) fn launch_delayed_cleanup(delay: Duration) -> Session {
+        Session::launch(
+            Context::default(),
+            Instant::now(),
+            false,
+            move |shared, rx| {
+                assert!(shared.publish(Some(fake_frame())));
+                while rx.recv().is_ok() {}
+                thread::sleep(delay);
+                Ok(())
+            },
+        )
+    }
 }
 
 #[cfg(test)]
@@ -759,6 +837,70 @@ mod tests {
             assert!(!result.timed_out(), "gate wait timed out");
         }
     }
+    #[test]
+    fn stop_between_receive_and_dispatch_discards_pending_touch_and_releases_active_once() {
+        use crate::protocol::Action::*;
+        let shared = Arc::new(Shared {
+            ctx: Context::default(),
+            latest: Mutex::default(),
+            cancel: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            stop_gen: AtomicU64::new(0),
+            stop_applied: AtomicU64::new(0),
+            latency: None,
+        });
+        shared.latest.lock().unwrap().count = 1;
+        let (tx, rx) = mpsc::sync_channel::<Queued>(8);
+        let first = touch(1, Down);
+        let pending = touch(2, Down);
+        tx.send(Queued {
+            generation: 0,
+            epoch: 0,
+            touch: first,
+            input_at: None,
+        })
+        .unwrap();
+        tx.send(Queued {
+            generation: 0,
+            epoch: 0,
+            touch: pending,
+            input_at: None,
+        })
+        .unwrap();
+        drop(tx);
+        let mut out = Vec::new();
+        let mut received = 0;
+        pump_loop_observed(
+            &shared,
+            &rx,
+            &mut out,
+            Instant::now(),
+            Duration::from_secs(10),
+            |shared, _message| {
+                received += 1;
+                if received == 2 {
+                    // Stop arrives after the receiver returned the queued touch
+                    // but before it is accepted for writing.
+                    shared.stop_gen.fetch_add(1, Ordering::AcqRel);
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(received, 2);
+        assert_eq!(
+            out.len(),
+            64,
+            "queued touch returned after stop must not be written"
+        );
+        assert_eq!(&out[..32], &first.wire());
+        let up = Touch {
+            action: Up,
+            ..first
+        };
+        assert_eq!(&out[32..], &up.wire());
+        assert_eq!(shared.stop_applied.load(Ordering::Acquire), 1);
+    }
+
     #[test]
     fn blocked_sender_stop_releases_only_actually_sent_contacts() {
         use crate::protocol::Action::*;
