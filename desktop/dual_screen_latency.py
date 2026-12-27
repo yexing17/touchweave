@@ -76,7 +76,10 @@ MISSING_NOT_ZERO_NOTE = (
 SIGNED_DIFF_NOTE = (
     "difference_ms is signed D-P (desktop first-visible time minus phone "
     "first-visible time); positive means desktop appears later, negative "
-    "values are retained and flagged for review."
+    "values stay in values, denominator and quantiles but are flagged for "
+    "review. Negative differences outside stated uncertainty, negatives only "
+    "within scan/error uncertainty, and positive-point intervals crossing "
+    "zero leave the group ungraded with explicit reasons."
 )
 DENOMINATOR_BASIS = (
     "Distinct source frame identities with a valid first-visible appearance "
@@ -483,6 +486,37 @@ def _nominal_interval_ms(rows, camera):
     return _percentile(intervals, 0.50)
 
 
+def _validate_effective_times(ordered):
+    """Reject per-screen effective sample times that move backwards.
+
+    Effective frame time is t_ms + scan_offset_ms; non-frame states have no
+    scan offset.  A trusted camera timeline (and any real scan offset within
+    one camera row) cannot make an observation time go backwards; rejecting
+    keeps every first-visible interval and pair bound well ordered.
+    """
+    last = {"phone": None, "desktop": None}
+    for row in ordered:
+        if row["camera_duplicate"]:
+            continue
+        for screen in ("phone", "desktop"):
+            reading = row[screen]
+            if reading["state"] == "frame":
+                sample_t = row["t_ms"] + reading["scan_offset_ms"]
+            else:
+                sample_t = row["t_ms"]
+            if not math.isfinite(sample_t):
+                raise ValueError(
+                    "%s effective time must be a finite number" % screen
+                )
+            previous = last[screen]
+            if previous is not None and sample_t < previous:
+                raise ValueError(
+                    "%s effective time (t_ms + scan_offset_ms) must be "
+                    "non-decreasing with camera_frame" % screen
+                )
+            last[screen] = sample_t
+
+
 def _analyze_session(session, index, camera, known_frames, seen_scopes):
     session_name = "sessions[%d]" % index
     _check_keys(
@@ -515,6 +549,7 @@ def _analyze_session(session, index, camera, known_frames, seen_scopes):
         session["observations"], session_name, camera
     )
     ordered, reordered, gaps, gap_runs = _resolve_times(rows, camera)
+    _validate_effective_times(ordered)
     nominal_ms = _nominal_interval_ms(ordered, camera)
     dispositions = {
         "phone": _new_dispositions(),
@@ -537,10 +572,14 @@ def _analyze_session(session, index, camera, known_frames, seen_scopes):
             state = reading["state"]
             if state != "frame":
                 dispositions[screen][state] += 1
-                last_sample[screen] = {
-                    "t_ms": row["t_ms"],
-                    "error_bound_ms": 0.0,
-                }
+                # Only absent proves the target frame was not visible before
+                # this camera sample.  Occluded/unreadable samples cannot
+                # sharpen the lower bound and must not replace last_sample.
+                if state == "absent":
+                    last_sample[screen] = {
+                        "t_ms": row["t_ms"],
+                        "error_bound_ms": 0.0,
+                    }
                 continue
             raw = reading["frame"]
             direction = reading["direction"]
@@ -553,10 +592,8 @@ def _analyze_session(session, index, camera, known_frames, seen_scopes):
             edge_directions[edge] = direction
             if known_frames is not None and raw not in known_frames:
                 dispositions[screen]["unknown_frame"] += 1
-                last_sample[screen] = {
-                    "t_ms": row["t_ms"],
-                    "error_bound_ms": 0.0,
-                }
+                # An unknown frame in the manifest is not a verified known
+                # source frame, so it also cannot tighten a lower bound.
                 continue
             t_eff = row["t_ms"] + reading["scan_offset_ms"]
             error = reading["error_bound_ms"]
@@ -611,11 +648,21 @@ def _analyze_session(session, index, camera, known_frames, seen_scopes):
                 else:
                     lower = previous["t_ms"] - previous["error_bound_ms"]
                     lower_basis = "previous_sample"
+                upper = t_eff + error
+                if lower is not None and (
+                    not math.isfinite(lower)
+                    or not math.isfinite(upper)
+                    or lower > upper
+                ):
+                    raise ValueError(
+                        "%s first-visible interval must satisfy lower <= upper"
+                        % screen
+                    )
                 appearance = {
                     "camera_frame": row["camera_frame"],
                     "t_ms": t_eff,
                     "lower_ms": lower,
-                    "upper_ms": t_eff + error,
+                    "upper_ms": upper,
                     "lower_basis": lower_basis,
                 }
                 key = (direction, edge, seq)
@@ -691,22 +738,82 @@ def _analyze_session(session, index, camera, known_frames, seen_scopes):
                     source_gap_count += 1
         pairs = []
         unpaired_frames = []
+        raw_points = []
+        error_bounds = []
+        negative_count = 0
+        negative_outside_count = 0
+        negative_within_count = 0
+        zero_crossing_count = 0
+        positive_zero_crossing_count = 0
         for seq in sorted_seq:
             phone = phone_map.get(seq)
             desktop = desktop_map.get(seq)
             if phone is not None and desktop is not None:
                 point = desktop["t_ms"] - phone["t_ms"]
+                raw_points.append(point)
                 if phone["lower_ms"] is None or desktop["lower_ms"] is None:
                     lower_diff = None
                     upper_diff = None
                     error_bound_ms = None
+                    bounded = False
+                    crosses_zero = None
                 else:
                     lower_diff = desktop["lower_ms"] - phone["upper_ms"]
                     upper_diff = desktop["upper_ms"] - phone["lower_ms"]
                     error_bound_ms = max(
                         point - lower_diff, upper_diff - point
                     )
-                needs_review = point < 0
+                    if (
+                        not math.isfinite(lower_diff)
+                        or not math.isfinite(upper_diff)
+                        or not math.isfinite(error_bound_ms)
+                        or lower_diff > upper_diff
+                        or error_bound_ms < 0.0
+                    ):
+                        raise ValueError(
+                            "difference interval must satisfy lower <= upper "
+                            "and non-negative error_bound_ms"
+                        )
+                    bounded = True
+                    crosses_zero = lower_diff < 0.0
+                    error_bounds.append(error_bound_ms)
+                if point < 0.0:
+                    negative_count += 1
+                    needs_review = True
+                    if bounded and upper_diff < 0.0:
+                        negative_class = "outside_uncertainty"
+                        negative_outside_count += 1
+                        review_hint = (
+                            "negative difference outside stated uncertainty: "
+                            "verify camera sync, pairing and scan offsets before using"
+                        )
+                    elif bounded:
+                        negative_class = "scan_boundary_within_uncertainty"
+                        negative_within_count += 1
+                        review_hint = (
+                            "negative difference within stated scan/error "
+                            "uncertainty: sign not confirmed; review before using"
+                        )
+                    else:
+                        negative_class = "unbounded"
+                        review_hint = (
+                            "negative difference without complete bounds: "
+                            "verify camera sync, pairing and scan offsets before using"
+                        )
+                else:
+                    negative_class = None
+                    if crosses_zero:
+                        needs_review = True
+                        positive_zero_crossing_count += 1
+                        review_hint = (
+                            "difference interval crosses zero: sign not confirmed "
+                            "within stated uncertainty; review before using"
+                        )
+                    else:
+                        needs_review = False
+                        review_hint = None
+                if crosses_zero:
+                    zero_crossing_count += 1
                 pairs.append({
                     "source_seq": seq,
                     "phone_camera_frame": phone["camera_frame"],
@@ -719,13 +826,11 @@ def _analyze_session(session, index, camera, known_frames, seen_scopes):
                     "error_bound_ms": _round(error_bound_ms),
                     "phone_lower_bound_basis": phone["lower_basis"],
                     "desktop_lower_bound_basis": desktop["lower_basis"],
-                    "bounded": error_bound_ms is not None,
+                    "bounded": bounded,
+                    "crosses_zero": crosses_zero,
+                    "negative_class": negative_class,
                     "needs_review": needs_review,
-                    "review_hint": (
-                        "negative difference: verify camera sync, pairing and "
-                        "scan offsets before using"
-                        if needs_review else None
-                    ),
+                    "review_hint": review_hint,
                 })
             else:
                 unpaired_frames.append({
@@ -743,14 +848,8 @@ def _analyze_session(session, index, camera, known_frames, seen_scopes):
         pairable_rate = (
             paired_count / float(raw_denominator) if raw_denominator else None
         )
-        values = [pair["difference_ms"] for pair in pairs]
-        error_bounds = [
-            pair["error_bound_ms"] for pair in pairs
-            if pair["error_bound_ms"] is not None
-        ]
         complete = len(error_bounds) == paired_count
-        negative_count = sum(1 for pair in pairs if pair["needs_review"])
-        stats_ms, exact_stats = _stats_with_exact(values)
+        stats_ms, exact_stats = _stats_with_exact(raw_points)
         group_report = {
             "direction": group["direction"],
             "event_edge": group["event_edge"],
@@ -780,7 +879,14 @@ def _analyze_session(session, index, camera, known_frames, seen_scopes):
             "error_bounds_complete": complete,
             "timing_resolution_ms": _round(nominal_ms),
             "negative_difference_count": negative_count,
-            "review_required": negative_count > 0,
+            "negative_outside_uncertainty_count": negative_outside_count,
+            "negative_within_uncertainty_count": negative_within_count,
+            "zero_crossing_count": zero_crossing_count,
+            "positive_zero_crossing_count": positive_zero_crossing_count,
+            "review_required": (
+                negative_count > 0
+                or zero_crossing_count > 0
+            ),
             "pairs": pairs,
             "unpaired_frames": unpaired_frames,
         }
@@ -823,6 +929,12 @@ def _grade_group(group, nominal_ms, exact_stats=None):
         reasons.append("camera_timing_unknown")
     elif 1000.0 / nominal_ms < MIN_CAMERA_FPS - 1e-9:
         reasons.append("camera_rate_below_120fps")
+    if group.get("negative_outside_uncertainty_count", 0) > 0:
+        reasons.append("unexplained_negative_difference")
+    if group.get("negative_within_uncertainty_count", 0) > 0:
+        reasons.append("negative_within_scan_uncertainty")
+    if group.get("positive_zero_crossing_count", 0) > 0:
+        reasons.append("interval_crosses_zero")
     thresholds = dict(
         (level, {"p50_max": p50_max, "p95_max": p95_max})
         for level, p50_max, p95_max in GRADE_THRESHOLDS
@@ -969,6 +1081,15 @@ def analyze(payload):
             ),
             "negative_difference_count": sum(
                 group["negative_difference_count"] for group in all_groups
+            ),
+            "negative_outside_uncertainty_count": sum(
+                group["negative_outside_uncertainty_count"] for group in all_groups
+            ),
+            "negative_within_uncertainty_count": sum(
+                group["negative_within_uncertainty_count"] for group in all_groups
+            ),
+            "zero_crossing_count": sum(
+                group["zero_crossing_count"] for group in all_groups
             ),
             "review_required": any(group["review_required"] for group in all_groups),
             "camera_duplicate_frames": sum(

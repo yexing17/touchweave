@@ -300,7 +300,9 @@ def _metric_from_values(values, missing, column, description, *, missing_column=
     return metric
 
 
-def _metric_section(rows, columns, key, undisplayed_flags, anomalies):
+def _metric_section(
+    rows, columns, key, undisplayed_flags, anomalies, *, exclude_flags=None
+):
     official = OFFICIAL_COLUMNS[key]
     descriptions = {
         "ms_until_displayed": "Present() call -> frame reported displayed (submit-to-display wait)",
@@ -317,30 +319,69 @@ def _metric_section(rows, columns, key, undisplayed_flags, anomalies):
             [], missing, official, descriptions.get(key, ""), missing_column=True
         )
     values = []
-    for row_index, (row, is_undisplayed) in enumerate(zip(rows, undisplayed_flags)):
-        value, reason = parse_number(row.get(key))
-        if value is None:
-            if is_undisplayed:
+    if exclude_flags is not None:
+        # Display-result metrics (MsUntilDisplayed, DisplayedTime,
+        # MsBetweenDisplayChange, DisplayLatency): only frames confirmed
+        # displayed by DisplayedTime contribute; all others are counted once
+        # as missing.not_displayed and excluded from every quantile.
+        for row_index, (row, excluded, is_undisplayed) in enumerate(
+            zip(rows, exclude_flags, undisplayed_flags)
+        ):
+            if excluded:
                 missing["not_displayed"] += 1
-            else:
-                if reason in missing:
+                continue
+            value, reason = parse_number(row.get(key))
+            if value is None:
+                if is_undisplayed:
+                    missing["not_displayed"] += 1
+                elif reason in missing:
                     missing[reason] += 1
                 else:
                     missing["invalid"] += 1
-            continue
-        if value < 0:
-            missing["negative"] += 1
-            anomalies.append(
-                {
-                    "row": row_index + 1,
-                    "metric": key,
-                    "column": official,
-                    "value": _round(value),
-                    "reason": "negative",
-                }
-            )
-            continue
-        values.append(value)
+                continue
+            if value < 0:
+                missing["negative"] += 1
+                anomalies.append(
+                    {
+                        "row": row_index + 1,
+                        "metric": key,
+                        "column": official,
+                        "value": _round(value),
+                        "reason": "negative",
+                    }
+                )
+                continue
+            values.append(value)
+    else:
+        # Non-display CPU/API intervals remain valid even when a frame is not
+        # displayed; missing cells on confirmed undisplayed rows are counted
+        # as not_displayed.
+        for row_index, (row, is_undisplayed) in enumerate(
+            zip(rows, undisplayed_flags)
+        ):
+            value, reason = parse_number(row.get(key))
+            if value is None:
+                if is_undisplayed:
+                    missing["not_displayed"] += 1
+                else:
+                    if reason in missing:
+                        missing[reason] += 1
+                    else:
+                        missing["invalid"] += 1
+                continue
+            if value < 0:
+                missing["negative"] += 1
+                anomalies.append(
+                    {
+                        "row": row_index + 1,
+                        "metric": key,
+                        "column": official,
+                        "value": _round(value),
+                        "reason": "negative",
+                    }
+                )
+                continue
+            values.append(value)
     return _metric_from_values(
         values, missing, official, descriptions.get(key, "")
     )
@@ -413,6 +454,7 @@ def _empty_window():
         "column": None,
         "bounds": None,
         "reason": None,
+        "fallback_reason": None,
         "rows_with_time": 0,
         "rows_without_time": 0,
         "non_monotonic_rows": 0,
@@ -476,7 +518,15 @@ def _not_measured_sections(columns):
 
 
 def _select_time_channel(columns, window, meta, *, presentmon_start_qpc_us=None, presentmon_start_ms=None):
-    """Return descriptor for mapping a row to a comparable window time."""
+    """Return descriptor for mapping a row to a comparable window time.
+
+    Column priority: CPUStartQPCTime with shared QPC window bounds, then
+    CPUStartDateTime with wall window bounds, then relative
+    CPUStartTime/TimeInSeconds anchored to a trusted capture start.  Explicit
+    capture-start overrides are never silently ignored: start-ms + start-qpc
+    together conflict, and an explicit start-ms with an absolute time column
+    is reported as a conflict instead of being dropped.
+    """
     window = window or {}
     meta = meta or {}
     meta_window = meta.get("window") if isinstance(meta.get("window"), dict) else {}
@@ -484,17 +534,23 @@ def _select_time_channel(columns, window, meta, *, presentmon_start_qpc_us=None,
     qpc_stop = window.get("qpc_stopped_us", window.get("stopped_qpc_us"))
     wall_start = window.get("started_at_ms")
     wall_stop = window.get("ended_at_ms")
-    anchor_qpc = presentmon_start_qpc_us
-    if anchor_qpc is None:
-        anchor_qpc = meta.get("started_qpc_us")
-    anchor_ms = presentmon_start_ms
-    if anchor_ms is None:
-        anchor_ms = meta.get("started_at_ms")
-    if anchor_ms is None:
-        anchor_ms = meta_window.get("started_at_ms") if isinstance(meta_window, dict) else None
+    qpc_bounds_ok = isinstance(qpc_start, (int, float)) and isinstance(
+        qpc_stop, (int, float)
+    )
+    wall_bounds_ok = isinstance(wall_start, (int, float)) and isinstance(
+        wall_stop, (int, float)
+    )
+    explicit_ms = presentmon_start_ms is not None
+    explicit_qpc = presentmon_start_qpc_us is not None
+    if explicit_ms and explicit_qpc:
+        return {"error": "conflicting_start_overrides"}
+    if explicit_ms and (
+        "cpu_start_qpc_time" in columns or "cpu_start_date_time" in columns
+    ):
+        return {"error": "presentmon_start_ms_conflicts_with_time_column"}
 
     if "cpu_start_qpc_time" in columns:
-        if isinstance(qpc_start, (int, float)) and isinstance(qpc_stop, (int, float)):
+        if qpc_bounds_ok:
             return {
                 "column": "CPUStartQPCTime",
                 "timebase": "shared_qpc",
@@ -502,6 +558,29 @@ def _select_time_channel(columns, window, meta, *, presentmon_start_qpc_us=None,
                 "scale": 1000.0,
                 "bounds": [qpc_start, qpc_stop],
                 "applied": True,
+                "parse": "number",
+            }
+        fallback_reason = "window_qpc_bounds_unknown"
+        if "cpu_start_date_time" in columns:
+            if wall_bounds_ok:
+                return {
+                    "column": "CPUStartDateTime",
+                    "timebase": "absolute_datetime",
+                    "unit": "wall_ms",
+                    "scale": 1.0,
+                    "bounds": [wall_start, wall_stop],
+                    "applied": True,
+                    "parse": "datetime_ms",
+                    "fallback_reason": fallback_reason,
+                }
+            return {
+                "column": "CPUStartQPCTime",
+                "timebase": "shared_qpc",
+                "unit": "qpc_us",
+                "scale": 1000.0,
+                "bounds": None,
+                "applied": False,
+                "reason": "window_qpc_and_datetime_bounds_unknown",
                 "parse": "number",
             }
         return {
@@ -515,7 +594,7 @@ def _select_time_channel(columns, window, meta, *, presentmon_start_qpc_us=None,
             "parse": "number",
         }
     if "cpu_start_date_time" in columns:
-        if isinstance(wall_start, (int, float)) and isinstance(wall_stop, (int, float)):
+        if wall_bounds_ok:
             return {
                 "column": "CPUStartDateTime",
                 "timebase": "absolute_datetime",
@@ -547,7 +626,64 @@ def _select_time_channel(columns, window, meta, *, presentmon_start_qpc_us=None,
         relative_column = "TimeInSeconds"
         relative_scale = 1000.0
     if relative_key is not None:
-        if isinstance(anchor_qpc, (int, float)) and isinstance(qpc_start, (int, float)) and isinstance(qpc_stop, (int, float)):
+        if explicit_ms:
+            if wall_bounds_ok:
+                return {
+                    "column": relative_column,
+                    "timebase": "relative_to_capture_start",
+                    "unit": "wall_ms",
+                    "scale": relative_scale,
+                    "relative": True,
+                    "anchor": float(presentmon_start_ms),
+                    "bounds": [wall_start, wall_stop],
+                    "applied": True,
+                    "parse": "number",
+                }
+            return {
+                "column": relative_column,
+                "timebase": "unknown",
+                "unit": "ms",
+                "scale": 1.0,
+                "bounds": None,
+                "applied": False,
+                "reason": "window_wall_bounds_unknown_for_start_ms",
+                "parse": "number",
+            }
+        if explicit_qpc:
+            if qpc_bounds_ok:
+                return {
+                    "column": relative_column,
+                    "timebase": "relative_to_capture_start",
+                    "unit": "qpc_us",
+                    "scale": relative_scale * 1000.0,
+                    "relative": True,
+                    "anchor": float(presentmon_start_qpc_us),
+                    "bounds": [qpc_start, qpc_stop],
+                    "applied": True,
+                    "parse": "number",
+                }
+            return {
+                "column": relative_column,
+                "timebase": "unknown",
+                "unit": "ms",
+                "scale": 1.0,
+                "bounds": None,
+                "applied": False,
+                "reason": "window_qpc_bounds_unknown_for_start_qpc",
+                "parse": "number",
+            }
+        anchor_qpc = meta.get("started_qpc_us")
+        anchor_ms = meta.get("started_at_ms")
+        if anchor_ms is None:
+            anchor_ms = (
+                meta_window.get("started_at_ms")
+                if isinstance(meta_window, dict)
+                else None
+            )
+        if (
+            isinstance(anchor_qpc, (int, float))
+            and qpc_bounds_ok
+        ):
             return {
                 "column": relative_column,
                 "timebase": "relative_to_capture_start",
@@ -559,7 +695,10 @@ def _select_time_channel(columns, window, meta, *, presentmon_start_qpc_us=None,
                 "applied": True,
                 "parse": "number",
             }
-        if isinstance(anchor_ms, (int, float)) and isinstance(wall_start, (int, float)) and isinstance(wall_stop, (int, float)):
+        if (
+            isinstance(anchor_ms, (int, float))
+            and wall_bounds_ok
+        ):
             return {
                 "column": relative_column,
                 "timebase": "relative_to_capture_start",
@@ -885,6 +1024,13 @@ def analyze_presentmon(
         presentmon_start_qpc_us=presentmon_start_qpc_us,
         presentmon_start_ms=presentmon_start_ms,
     )
+    if channel.get("error"):
+        return make_result(
+            "not_measured",
+            channel["error"],
+            columns=columns,
+            selection=window_selection,
+        )
     window_info = {
         "timebase": channel["timebase"],
         "applied": bool(channel.get("applied")),
@@ -892,6 +1038,7 @@ def analyze_presentmon(
         "column": channel.get("column"),
         "bounds": channel.get("bounds"),
         "reason": channel.get("reason"),
+        "fallback_reason": channel.get("fallback_reason"),
         "rows_with_time": 0,
         "rows_without_time": 0,
         "non_monotonic_rows": 0,
@@ -905,8 +1052,6 @@ def analyze_presentmon(
         if row_time is None:
             rows_counts["invalid_time"] += 1
             window_info["rows_without_time"] += 1
-            if channel.get("column") is not None and channel.get("applied"):
-                continue
             continue
         mapped = row_time
         if channel.get("scale") not in (None, 1.0):
@@ -914,24 +1059,35 @@ def analyze_presentmon(
         if channel.get("relative"):
             mapped = float(channel["anchor"]) + mapped
         window_info["rows_with_time"] += 1
-        if last_time is not None and mapped < last_time:
-            window_info["non_monotonic_rows"] += 1
-        last_time = mapped
         if channel.get("applied") and channel.get("bounds") is not None:
             low, high = channel["bounds"]
             if mapped < low or mapped > high:
                 rows_counts["outside_window"] += 1
                 continue
+        if last_time is not None and mapped < last_time:
+            # Keep row order detection visible: a backward timestamp within
+            # the selected window is a real anomaly and is excluded from all
+            # statistics instead of being sorted or silently included.
+            window_info["non_monotonic_rows"] += 1
+            continue
+        last_time = mapped
         used_rows.append(row)
         values_with_time.append(mapped)
 
     rows_counts["matched"] = len(used_rows)
     if not used_rows:
-        reason = (
-            "no_rows_in_window"
-            if channel.get("applied")
-            else ("no_matching_rows" if not selected_rows else "no_rows_with_time")
-        )
+        if (
+            window_info["non_monotonic_rows"] > 0
+            and rows_counts["outside_window"] == 0
+            and rows_counts["invalid_time"] == 0
+        ):
+            reason = "no_monotonic_rows"
+        elif channel.get("applied"):
+            reason = "no_rows_in_window"
+        elif not selected_rows:
+            reason = "no_matching_rows"
+        else:
+            reason = "no_rows_with_time"
         return make_result(
             "not_measured",
             reason,
@@ -939,21 +1095,35 @@ def analyze_presentmon(
             selection=window_selection,
         )
 
-    # Undisplayed classification is anchored on DisplayedTime=NA.
-    undisplayed_flags = []
-    undisplayed_rows = 0
-    displayed_missing = {"empty": 0, "na": 0, "invalid": 0}
+    # DisplayedTime classifies whether a row is a confirmed displayed frame:
+    # NA/N/A is not displayed, a valid non-negative duration is displayed,
+    # empty/invalid/negative or a missing column leaves display status unknown.
     has_displayed_column = "displayed_time" in columns
+    undisplayed_flags = []
+    display_excluded_flags = []
+    undisplayed_rows = 0
+    displayed_known_rows = 0
+    unknown_display_rows = 0
     if has_displayed_column:
         for row in used_rows:
             raw = (row.get("displayed_time") or "").strip()
             if raw.upper() in ("NA", "N/A"):
-                undisplayed_flags.append(True)
+                display_status = "not_displayed"
                 undisplayed_rows += 1
             else:
-                undisplayed_flags.append(False)
+                value, _reason = parse_number(row.get("displayed_time"))
+                if value is not None and value >= 0:
+                    display_status = "displayed"
+                    displayed_known_rows += 1
+                else:
+                    display_status = "unknown"
+                    unknown_display_rows += 1
+            undisplayed_flags.append(display_status == "not_displayed")
+            display_excluded_flags.append(display_status != "displayed")
     else:
         undisplayed_flags = [False] * len(used_rows)
+        display_excluded_flags = [True] * len(used_rows)
+        unknown_display_rows = len(used_rows)
 
     anomalies = []
     sections = {
@@ -964,13 +1134,28 @@ def analyze_presentmon(
             used_rows, columns, "present_runtime", _RUNTIME_LOOKUP, "Other"
         ),
         "submit_to_display_wait": _metric_section(
-            used_rows, columns, "ms_until_displayed", undisplayed_flags, anomalies
+            used_rows,
+            columns,
+            "ms_until_displayed",
+            undisplayed_flags,
+            anomalies,
+            exclude_flags=display_excluded_flags,
         ),
         "display_duration": _metric_section(
-            used_rows, columns, "displayed_time", undisplayed_flags, anomalies
+            used_rows,
+            columns,
+            "displayed_time",
+            undisplayed_flags,
+            anomalies,
+            exclude_flags=display_excluded_flags,
         ),
         "display_change_interval": _metric_section(
-            used_rows, columns, "ms_between_display_change", undisplayed_flags, anomalies
+            used_rows,
+            columns,
+            "ms_between_display_change",
+            undisplayed_flags,
+            anomalies,
+            exclude_flags=display_excluded_flags,
         ),
         "present_api_duration": _metric_section(
             used_rows, columns, "ms_in_present_api", undisplayed_flags, anomalies
@@ -982,17 +1167,51 @@ def analyze_presentmon(
             used_rows, columns, "ms_render_present_latency", undisplayed_flags, anomalies
         ),
         "display_latency": _metric_section(
-            used_rows, columns, "display_latency", undisplayed_flags, anomalies
+            used_rows,
+            columns,
+            "display_latency",
+            undisplayed_flags,
+            anomalies,
+            exclude_flags=display_excluded_flags,
         ),
     }
-    sections["undisplayed"] = {
-        "status": "measured" if has_displayed_column else "not_measured",
-        "reason": None if has_displayed_column else "missing_column:DisplayedTime",
-        "rows": undisplayed_rows,
-        "denominator_rows": len(used_rows),
-        "ratio": _round(undisplayed_rows / len(used_rows)) if used_rows else None,
-        "missing_column": not has_displayed_column,
-    }
+    if not has_displayed_column:
+        undisplayed_section = {
+            "status": "not_measured",
+            "reason": "missing_column:DisplayedTime",
+            "rows": 0,
+            "denominator_rows": 0,
+            "ratio": None,
+            "missing_column": True,
+            "unknown_rows": len(used_rows),
+        }
+    else:
+        known_display_rows = displayed_known_rows + undisplayed_rows
+        if known_display_rows == 0:
+            undisplayed_section = {
+                "status": "not_measured",
+                "reason": "no_valid_displayed_time",
+                "rows": 0,
+                "denominator_rows": 0,
+                "ratio": None,
+                "missing_column": False,
+                "unknown_rows": unknown_display_rows,
+            }
+        else:
+            undisplayed_section = {
+                "status": "measured" if unknown_display_rows == 0 else "partial",
+                "reason": (
+                    None
+                    if unknown_display_rows == 0
+                    else "some_displayed_time_missing"
+                ),
+                "rows": undisplayed_rows,
+                "denominator_rows": known_display_rows,
+                "ratio": _round(undisplayed_rows / known_display_rows),
+                "missing_column": False,
+                "unknown_rows": unknown_display_rows,
+            }
+    sections["undisplayed"] = undisplayed_section
     sections["anomalies"] = {
         "count": len(anomalies),
         "items": anomalies[:MAX_ANOMALY_ITEMS],
@@ -1013,7 +1232,13 @@ def analyze_presentmon(
         if not file_info["complete"]:
             reason = "incomplete_csv"
         elif core_missing:
-            reason = "missing_columns:" + ",".join(core_missing)
+            if any(
+                sections[name].get("missing_column")
+                for name in core_missing
+            ):
+                reason = "missing_columns:" + ",".join(core_missing)
+            else:
+                reason = "no_valid_display_samples"
         else:
             reason = "anomalous_samples"
     else:
@@ -1303,48 +1528,64 @@ def _collect_observations(collection):
     return observations
 
 
+def _valid_start_id(value):
+    normalized = _sanitize_start_id(value)
+    return normalized if normalized != UNKNOWN else None
+
+
 def _instance_tracking(collection, raw_expected, observations):
     mismatches = []
+    unknown_start_ids = []
+    confirmed_start_id = False
     generations = set()
+    expected_is_dict = isinstance(raw_expected, dict)
+    expected_id = (
+        _valid_start_id(raw_expected.get("start_id"))
+        if expected_is_dict
+        else None
+    )
     for observation in observations:
         if observation["generation"] is not None:
             generations.add(observation["generation"])
         instance = observation["instance"]
-        if isinstance(instance, dict) and isinstance(raw_expected, dict):
-            diffs = _instance_diff(raw_expected, instance)
-            if diffs:
-                mismatches.append(
-                    {"source": observation["source"], "fields": diffs}
-                )
+        if expected_is_dict:
+            if not isinstance(instance, dict):
+                unknown_start_ids.append(observation["source"])
+            else:
+                observed_id = _valid_start_id(instance.get("start_id"))
+                if observed_id is None:
+                    unknown_start_ids.append(observation["source"])
+                elif expected_id is not None and observed_id == expected_id:
+                    confirmed_start_id = True
+                diffs = _instance_diff(raw_expected, instance)
+                if diffs:
+                    mismatches.append(
+                        {"source": observation["source"], "fields": diffs}
+                    )
     trace = _as_dict(collection.get("trace"))
     for label in ("started", "stopped"):
         data = _unwrap_data(trace.get(label))
         samples = data.get("samples") if isinstance(data, dict) else None
         if not isinstance(samples, list):
             continue
-        expected_id = (
-            raw_expected.get("start_id") if isinstance(raw_expected, dict) else None
-        )
-        if expected_id in (None, "", UNKNOWN):
-            expected_id = None
         for index, sample in enumerate(samples):
             if not isinstance(sample, dict):
                 continue
             generation = _int_value(sample.get("generation"))
             if generation is not None:
                 generations.add(generation)
-            sample_id = _sanitize_start_id(sample.get("instance_id"))
-            if (
-                sample_id != UNKNOWN
-                and expected_id is not None
-                and sample_id != expected_id
-            ):
-                mismatches.append(
-                    {
-                        "source": "trace_%s_sample_%d" % (label, index + 1),
-                        "fields": ["start_id"],
-                    }
-                )
+            source = "trace_%s_sample_%d" % (label, index + 1)
+            if not expected_is_dict:
+                continue
+            sample_id = _valid_start_id(sample.get("instance_id"))
+            if sample_id is None:
+                # Missing/unknown trace identity cannot confirm the same GUI.
+                unknown_start_ids.append(source)
+                continue
+            if expected_id is not None and sample_id == expected_id:
+                confirmed_start_id = True
+            if expected_id is not None and sample_id != expected_id:
+                mismatches.append({"source": source, "fields": ["start_id"]})
     generation_changes = 0
     previous = None
     samples = _unwrap_data(trace.get("stopped")).get("samples")
@@ -1359,11 +1600,15 @@ def _instance_tracking(collection, raw_expected, observations):
                 generation_changes += 1
             previous = generation
     reported_inconsistent = collection.get("instance_consistent") is False
-    has_instance = _instance_present(raw_expected)
+    has_instance = _instance_present(raw_expected) if expected_is_dict else False
     if not has_instance:
         instance_reason = "instance_missing"
+    elif expected_id is None:
+        instance_reason = "instance_start_id_unknown"
     elif mismatches:
         instance_reason = "instance_mismatch"
+    elif unknown_start_ids or not confirmed_start_id:
+        instance_reason = "instance_start_id_unknown"
     elif reported_inconsistent:
         instance_reason = "instance_inconsistent"
     else:
@@ -1377,6 +1622,11 @@ def _instance_tracking(collection, raw_expected, observations):
         "reason": instance_reason,
         "observations": len(observations),
         "mismatches": mismatches,
+        "unknown_start_id_sources": sorted(set(unknown_start_ids)),
+        "start_id_consistent": expected_id is not None
+        and not unknown_start_ids
+        and confirmed_start_id
+        and consistent,
         "generation_consistent": generation_consistent,
         "generation_changes": generation_changes,
         "observed_generations": sorted(generations),
@@ -1878,8 +2128,15 @@ def build_report(
 
     selection_status = _as_dict(presentmon.get("window_selection")).get("status")
     presentmon_window = _as_dict(presentmon.get("window"))
+    program_segments = _as_dict(program.get("segments"))
+    program_measured = program.get("status") == "measured" and any(
+        isinstance(segment, dict)
+        and (_int_value(segment.get("samples")) or 0) > 0
+        for segment in program_segments.values()
+    )
+    program_scope = _as_dict(program.get("sampling_bounds")).get("scope")
     if not tracking["consistent"]:
-        correlation_reason = "instance_mismatch"
+        correlation_reason = tracking["reason"] or "instance_mismatch"
     elif not tracking["generation_consistent"]:
         correlation_reason = "generation_changed"
     elif presentmon.get("status") == "partial":
@@ -1894,6 +2151,15 @@ def build_report(
         "unscoped",
     ):
         correlation_reason = "timebase_unknown"
+    elif not program_measured:
+        correlation_reason = "program_not_measured"
+    elif (
+        program.get("latency_source") != "trace_window"
+        or program_scope != "trace_window"
+    ):
+        # A recent 240-sample session ring is a different, unaligned window
+        # and can never justify same-window aggregate attribution.
+        correlation_reason = "program_recent_ring_only"
     else:
         correlation_reason = None
     correlation = {
@@ -2650,19 +2916,25 @@ def _start_presentmon(
         meta["state"] = "failed"
         return meta, context
     try:
-        work = Path(work_dir) if work_dir else Path(tempfile.mkdtemp(prefix="touchweave-pm-"))
-        work.mkdir(parents=True, exist_ok=True)
+        if work_dir:
+            work = Path(work_dir)
+            work.mkdir(parents=True, exist_ok=True)
+            # Each capture gets an exclusively created run directory, so an
+            # existing user file is never reused, unlinked or overwritten.
+            run_dir = Path(
+                tempfile.mkdtemp(prefix="touchweave-pm-", dir=str(work))
+            )
+        else:
+            run_dir = Path(tempfile.mkdtemp(prefix="touchweave-pm-"))
+        safe_session = re.sub(r"[^A-Za-z0-9_-]", "", session)[:32] or "session"
+        csv_name = "presentmon-%s-%s.csv" % (
+            safe_session,
+            secrets.token_hex(4),
+        )
+        csv_path = run_dir / csv_name
     except OSError:
         meta["state"] = "failed"
         return meta, context
-    safe_session = re.sub(r"[^A-Za-z0-9_-]", "", session)[:24]
-    csv_name = "presentmon-%s.csv" % safe_session
-    csv_path = work / csv_name
-    try:
-        if csv_path.exists():
-            csv_path.unlink()
-    except OSError:
-        pass
     timed = max(1, int(math.ceil(float(duration) + 1.0)))
     pm_session = ("TWDiag" + re.sub(r"[^A-Za-z0-9]", "", session))[:40]
     pm_session += str(wall_ms() % 100000)

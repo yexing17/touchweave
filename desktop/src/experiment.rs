@@ -104,6 +104,7 @@ impl Default for Capabilities {
 pub enum SwitchError {
     Busy,
     ConnectionLost,
+    ResidualCheck,
     Unsupported(&'static str),
 }
 impl SwitchError {
@@ -111,6 +112,7 @@ impl SwitchError {
         match self {
             Self::Busy => "正在收尾上一次切换，请稍候",
             Self::ConnectionLost => "连接已断开，无法确认触点释放，请检查残留并返回重选",
+            Self::ResidualCheck => "存在未确认的手机残留触点检查，请先确认后再重新选择或重开",
             Self::Unsupported(reason) => reason,
         }
     }
@@ -210,6 +212,7 @@ pub struct SwitchController {
     active: ExperimentConfig,
     phase: Phase,
     next_token: u64,
+    residual_release_warning: Option<String>,
 }
 impl SwitchController {
     pub fn new(initial: ExperimentConfig) -> Self {
@@ -218,6 +221,7 @@ impl SwitchController {
             active: initial,
             phase: Phase::Stable,
             next_token: 0,
+            residual_release_warning: None,
         }
     }
     pub fn stable(&self) -> ExperimentConfig {
@@ -231,6 +235,18 @@ impl SwitchController {
     }
     pub fn is_switching(&self) -> bool {
         !matches!(self.phase, Phase::Stable)
+    }
+    pub fn residual_warning(&self) -> Option<&str> {
+        self.residual_release_warning.as_deref()
+    }
+    pub fn residual_blocked(&self) -> bool {
+        self.residual_release_warning.is_some()
+    }
+    pub fn record_residual(&mut self, error: String) {
+        self.residual_release_warning = Some(error);
+    }
+    pub fn acknowledge_residual(&mut self) {
+        self.residual_release_warning = None;
     }
     pub fn establish(&mut self, config: ExperimentConfig) {
         self.next_token = self.next_token.saturating_add(1);
@@ -248,6 +264,9 @@ impl SwitchController {
         caps: Capabilities,
         health: ReleaseHealth,
     ) -> RequestOutcome {
+        if self.residual_blocked() {
+            return RequestOutcome::Rejected(SwitchError::ResidualCheck);
+        }
         if self.phase != Phase::Stable {
             return RequestOutcome::Rejected(SwitchError::Busy);
         }
@@ -314,6 +333,7 @@ impl SwitchController {
                 self.next_token = self.next_token.saturating_add(1);
                 self.active = self.stable;
                 self.phase = Phase::Stable;
+                self.residual_release_warning = Some(error.clone());
                 FailureOutcome::Final {
                     active: self.stable,
                     error,
@@ -341,6 +361,7 @@ impl SwitchController {
                 self.next_token = self.next_token.saturating_add(1);
                 self.active = self.stable;
                 self.phase = Phase::Stable;
+                self.residual_release_warning = Some(combined.clone());
                 FailureOutcome::Final {
                     active: self.stable,
                     error: combined,
@@ -1089,6 +1110,112 @@ mod tests {
                 config: next
             }
         );
+    }
+
+    #[test]
+    fn residual_release_warning_blocks_until_explicit_ack_and_success_stays_clear() {
+        let initial = ExperimentConfig::default();
+        let next = candidate();
+        let mut controller = SwitchController::new(initial);
+        let token = match controller.request(next, Capabilities::default(), ReleaseHealth::Trusted)
+        {
+            RequestOutcome::Started { token } => token,
+            other => panic!("unexpected outcome: {other:?}"),
+        };
+        let failed = match controller.failed(token, "连接在释放时断开".into()) {
+            FailureOutcome::Final { active, error } => {
+                assert_eq!(active, initial);
+                assert!(error.contains("释放"));
+                error
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        };
+        assert_eq!(controller.phase(), &Phase::Stable);
+        assert_eq!(controller.active(), initial);
+        assert_eq!(controller.residual_warning(), Some(failed.as_str()));
+        assert!(controller.residual_blocked());
+        assert_eq!(
+            controller.request(next, Capabilities::default(), ReleaseHealth::Trusted),
+            RequestOutcome::Rejected(SwitchError::ResidualCheck)
+        );
+        assert!(SwitchError::ResidualCheck.message().contains("确认"));
+        // Returning / aborting must not lose the residual warning.
+        controller.abort();
+        assert!(controller.residual_blocked());
+        assert_eq!(
+            controller.request(next, Capabilities::default(), ReleaseHealth::Trusted),
+            RequestOutcome::Rejected(SwitchError::ResidualCheck)
+        );
+        controller.acknowledge_residual();
+        assert!(!controller.residual_blocked());
+        assert_eq!(controller.residual_warning(), None);
+
+        // Normal success path remains unblocked.
+        let token = match controller.request(next, Capabilities::default(), ReleaseHealth::Trusted)
+        {
+            RequestOutcome::Started { token } => token,
+            other => panic!("unexpected outcome: {other:?}"),
+        };
+        assert_eq!(
+            controller.release_settled(token),
+            SettleOutcome::Start {
+                token,
+                config: next
+            }
+        );
+        assert_eq!(
+            controller.ready(token),
+            ReadyOutcome::Candidate {
+                active: next,
+                stable: initial
+            }
+        );
+        assert!(!controller.residual_blocked());
+        assert!(matches!(
+            controller.request(initial, Capabilities::default(), ReleaseHealth::Trusted),
+            RequestOutcome::Started { .. }
+        ));
+    }
+
+    #[test]
+    fn failed_fallback_requires_residual_ack_before_new_attempt() {
+        let initial = ExperimentConfig::default();
+        let next = candidate();
+        let mut controller = SwitchController::new(initial);
+        let token = match controller.request(next, Capabilities::default(), ReleaseHealth::Trusted)
+        {
+            RequestOutcome::Started { token } => token,
+            other => panic!("unexpected outcome: {other:?}"),
+        };
+        assert!(matches!(
+            controller.release_settled(token),
+            SettleOutcome::Start { .. }
+        ));
+        let fallback_token = match controller.failed(token, "候选启动失败".into()) {
+            FailureOutcome::Fallback { token, .. } => token,
+            other => panic!("unexpected outcome: {other:?}"),
+        };
+        match controller.failed(fallback_token, "回退连接断开".into()) {
+            FailureOutcome::Final { active, error } => {
+                assert_eq!(active, initial);
+                assert!(error.contains("回退连接断开"));
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        assert_eq!(controller.phase(), &Phase::Stable);
+        assert!(controller.residual_blocked());
+        assert!(controller
+            .residual_warning()
+            .is_some_and(|text| text.contains("回退连接断开")));
+        assert_eq!(
+            controller.request(next, Capabilities::default(), ReleaseHealth::Trusted),
+            RequestOutcome::Rejected(SwitchError::ResidualCheck)
+        );
+        controller.acknowledge_residual();
+        assert!(matches!(
+            controller.request(next, Capabilities::default(), ReleaseHealth::Trusted),
+            RequestOutcome::Started { .. }
+        ));
     }
 
     #[test]
