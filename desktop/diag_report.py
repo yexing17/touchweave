@@ -27,6 +27,25 @@ SCHEMA = "touchweave.diag.report.v1"
 COLLECTION_SCHEMA = "touchweave.diag.collection.v1"
 UNKNOWN = "unknown"
 MAX_ANOMALY_ITEMS = 200
+LATENCY_RING_SAMPLES = 240
+
+SAFE_TOKEN_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+SAFE_PROCESS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,127}$")
+SAFE_START_ID_RE = re.compile(r"^[0-9]{1,10}-[0-9]{1,20}$")
+SAFE_SCALE_RE = re.compile(r"^[0-9]{1,4}(?:\.[0-9]{1,6})?$")
+STATES = ("home", "preview", "frozen", "armed", "error")
+DEVICE_CONNECTIONS = ("usb", "wireless", "demo")
+DEVICE_STATUSES = (
+    "device",
+    "unauthorized",
+    "offline",
+    "authorizing",
+    "connecting",
+    "recovery",
+    "sideload",
+    "bootloader",
+    "other",
+)
 
 # Official PresentMon console CSV column names (matched case-insensitively).
 OFFICIAL_COLUMNS = {
@@ -1058,6 +1077,147 @@ def _int_value(value):
     return None
 
 
+def _safe_token(value):
+    """Lowercase identifier/enum token; paths, private marker text and raw
+    error strings fall back to the explicit unknown value."""
+    if isinstance(value, str) and SAFE_TOKEN_RE.fullmatch(value):
+        return value
+    return UNKNOWN
+
+
+def _safe_bool(value):
+    return value if isinstance(value, bool) else UNKNOWN
+
+
+def _sanitize_uint(value):
+    number = _int_value(value)
+    if number is None or number < 0:
+        return UNKNOWN
+    return number
+
+
+def _sanitize_nullable_uint(value):
+    if value is None:
+        return None
+    return _sanitize_uint(value)
+
+
+def _sanitize_size(value):
+    if (
+        isinstance(value, (list, tuple))
+        and len(value) == 2
+        and all(
+            _int_value(part) is not None
+            and 0 < _int_value(part) <= 1_000_000
+            for part in value
+        )
+    ):
+        return [_int_value(value[0]), _int_value(value[1])]
+    return UNKNOWN
+
+
+def _sanitize_scale(value):
+    if isinstance(value, bool):
+        return UNKNOWN
+    number = value if isinstance(value, (int, float)) else None
+    if number is not None:
+        if not math.isfinite(float(number)) or number <= 0:
+            return UNKNOWN
+        return "%.3f" % float(number)
+    if isinstance(value, str):
+        text = value.strip()
+        if SAFE_SCALE_RE.fullmatch(text) and float(text) > 0:
+            return "%.3f" % float(text)
+    return UNKNOWN
+
+
+def _sanitize_process_name(value):
+    if not isinstance(value, str):
+        return UNKNOWN
+    text = value.strip().strip('"')
+    if not text or "\x00" in text:
+        return UNKNOWN
+    # Keep only the executable file name, never a directory path.
+    text = text.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not text or not SAFE_PROCESS_NAME_RE.fullmatch(text):
+        return UNKNOWN
+    return text
+
+
+def _sanitize_start_id(value):
+    if isinstance(value, str) and SAFE_START_ID_RE.fullmatch(value):
+        return value
+    return UNKNOWN
+
+
+def _sanitize_session(value):
+    text = value if isinstance(value, str) else ""
+    return text if SESSION_RE.fullmatch(text) else UNKNOWN
+
+
+def _sanitize_environment_value(key, value):
+    if value in (None, ""):
+        return UNKNOWN
+    if key in ("backend", "gpu_class", "session_class"):
+        return _safe_token(value)
+    if key == "refresh_hz":
+        number = _int_value(value)
+        if number is None or not (0 < number <= 1_000_000):
+            return UNKNOWN
+        return number
+    if key in ("window_size", "display_size"):
+        return _sanitize_size(value)
+    if key in ("scale", "native_scale"):
+        return _sanitize_scale(value)
+    if key in ("focused", "minimized", "fullscreen", "remote_session"):
+        return _safe_bool(value)
+    return UNKNOWN
+
+
+def _sanitize_environment_obj(value):
+    src = _as_dict(value)
+    result = {}
+    for key in ENVIRONMENT_KEYS:
+        if key in src:
+            result[key] = _sanitize_environment_value(key, src[key])
+    return result
+
+
+def _sanitize_requested_value(key, value):
+    if key in ("bitrate_mbps", "max_size"):
+        if value is None:
+            return None
+        return _sanitize_uint(value)
+    if key == "max_frame_latency":
+        return _sanitize_uint(value)
+    if key == "renderer" or key == "backend" or key == "present_mode" or key == "max_frame_latency_source":
+        return _safe_token(value)
+    return UNKNOWN
+
+
+def _sanitize_requested_obj(value):
+    src = _as_dict(value)
+    result = {}
+    for key in REQUESTED_KEYS:
+        if key in src:
+            result[key] = _sanitize_requested_value(key, src[key])
+    return result
+
+
+def _sanitize_reason(value):
+    if value is None:
+        return UNKNOWN
+    return _safe_token(value)
+
+
+def _sanitize_error(value):
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return {"code": _sanitize_code(value.get("code"))}
+    return {"code": "error"}
+
+
 def _first_int(*values):
     for value in values:
         number = _int_value(value)
@@ -1075,14 +1235,21 @@ def _normalize_instance(value, fallback=None):
             return src[key]
         if key in fb and fb[key] not in (None, ""):
             return fb[key]
-        return UNKNOWN
+        return None
 
     return {
-        "pid": pick("pid"),
-        "process_name": pick("process_name"),
-        "started_at_ms": pick("started_at_ms"),
-        "start_id": pick("start_id"),
+        "pid": _sanitize_uint(pick("pid")),
+        "process_name": _sanitize_process_name(pick("process_name")),
+        "started_at_ms": _sanitize_uint(pick("started_at_ms")),
+        "start_id": _sanitize_start_id(pick("start_id")),
     }
+
+
+def _instance_present(value):
+    if not isinstance(value, dict):
+        return False
+    instance = _normalize_instance(value)
+    return instance["pid"] != UNKNOWN or instance["start_id"] != UNKNOWN
 
 
 def _instance_diff(expected, observed):
@@ -1092,7 +1259,9 @@ def _instance_diff(expected, observed):
     for key in ("pid", "start_id", "process_name", "started_at_ms"):
         a = expected.get(key)
         b = observed.get(key)
-        if a is not None and b is not None and a != b:
+        if a in (None, "", UNKNOWN) or b in (None, "", UNKNOWN):
+            continue
+        if a != b:
             diffs.append(key)
     return diffs
 
@@ -1104,7 +1273,12 @@ def _collect_observations(collection):
         data = _unwrap_data(value)
         if not data:
             return
-        instance = data.get("instance") if isinstance(data.get("instance"), dict) else None
+        raw_instance = data.get("instance")
+        instance = (
+            _normalize_instance(raw_instance)
+            if _instance_present(raw_instance)
+            else None
+        )
         observations.append(
             {
                 "source": source,
@@ -1151,16 +1325,18 @@ def _instance_tracking(collection, raw_expected, observations):
         expected_id = (
             raw_expected.get("start_id") if isinstance(raw_expected, dict) else None
         )
+        if expected_id in (None, "", UNKNOWN):
+            expected_id = None
         for index, sample in enumerate(samples):
             if not isinstance(sample, dict):
                 continue
             generation = _int_value(sample.get("generation"))
             if generation is not None:
                 generations.add(generation)
-            sample_id = sample.get("instance_id")
+            sample_id = _sanitize_start_id(sample.get("instance_id"))
             if (
-                isinstance(sample_id, str)
-                and isinstance(expected_id, str)
+                sample_id != UNKNOWN
+                and expected_id is not None
                 and sample_id != expected_id
             ):
                 mismatches.append(
@@ -1183,10 +1359,7 @@ def _instance_tracking(collection, raw_expected, observations):
                 generation_changes += 1
             previous = generation
     reported_inconsistent = collection.get("instance_consistent") is False
-    has_instance = isinstance(raw_expected, dict) and (
-        raw_expected.get("pid") not in (None, "")
-        or raw_expected.get("start_id") not in (None, "")
-    )
+    has_instance = _instance_present(raw_expected)
     if not has_instance:
         instance_reason = "instance_missing"
     elif mismatches:
@@ -1324,9 +1497,14 @@ def _build_latency_block(latency, unavailable_reason):
         samples = _int_value(raw.get("samples"))
         if samples is None or samples < 0:
             samples = 0
-        p50 = _int_value(raw.get("p50_us"))
-        p95 = _int_value(raw.get("p95_us"))
-        max_us = _int_value(raw.get("max_us"))
+
+        def nonnegative(key):
+            number = _int_value(raw.get(key))
+            return number if number is not None and number >= 0 else None
+
+        p50 = nonnegative("p50_us")
+        p95 = nonnegative("p95_us")
+        max_us = nonnegative("max_us")
         if samples > 0:
             measured_any = True
             if p50 is None or p95 is None or max_us is None:
@@ -1347,6 +1525,8 @@ def _build_latency_block(latency, unavailable_reason):
             "missing_reason": reason,
         }
     window_samples = _int_value(latency.get("window_samples"))
+    if window_samples is not None and window_samples < 0:
+        window_samples = None
     return {
         "available": True,
         "measured": measured_any,
@@ -1411,17 +1591,24 @@ def _build_program(collection):
             "generation",
         ):
             if key in candidate and key not in counters:
-                counters[key] = candidate[key]
+                if key == "state":
+                    counters[key] = _safe_token(candidate[key])
+                elif key in (
+                    "session_active",
+                    "displayed_frame_ready",
+                    "input_armed",
+                ):
+                    counters[key] = _safe_bool(candidate[key])
+                else:
+                    counters[key] = _sanitize_uint(candidate[key])
     trace_meta = {
         "active": (
             stopped.get("active")
             if isinstance(stopped, dict) and isinstance(stopped.get("active"), bool)
             else UNKNOWN
         ),
-        "stopped_reason": (
-            stopped.get("stopped_reason")
-            if isinstance(stopped, dict) and stopped.get("stopped_reason") is not None
-            else UNKNOWN
+        "stopped_reason": _sanitize_reason(
+            stopped.get("stopped_reason") if isinstance(stopped, dict) else None
         ),
         "started_at_ms": _first_int(
             stopped.get("started_at_ms") if isinstance(stopped, dict) else None,
@@ -1447,6 +1634,10 @@ def _build_program(collection):
         is not None
         else UNKNOWN,
     }
+    scope = {
+        "trace_window": "trace_window",
+        "recent_metrics": "recent_session_ring",
+    }.get(source, "none")
     program = {
         "status": status,
         "reason": reason,
@@ -1454,6 +1645,21 @@ def _build_program(collection):
         "latency_window_samples": block["window_samples"]
         if block["available"]
         else UNKNOWN,
+        "sampling_bounds": {
+            "scope": scope,
+            "max_samples_per_segment": LATENCY_RING_SAMPLES,
+            "drops_tracked": False,
+            "cross_window_p95_averaged": False,
+            "long_run_aggregate": False,
+            "note": (
+                "Percentiles cover one bounded window only (the trace window or "
+                "the most recent session ring of at most 240 samples per segment). "
+                "Samples overwritten before the window, cleared on freeze/reset/"
+                "epoch/generation changes, or collected after an auto-stopped "
+                "trace are not counted; drop counts are not tracked and P95 "
+                "values from separate windows are never averaged."
+            ),
+        },
         "segments": block["segments"],
         "counters": counters,
         "trace": trace_meta,
@@ -1483,7 +1689,7 @@ def _extract_environment(*statuses):
             if key in combined:
                 continue
             if key in env and env[key] not in (None, ""):
-                combined[key] = env[key]
+                combined[key] = _sanitize_environment_value(key, env[key])
     return {key: combined.get(key, UNKNOWN) for key in ENVIRONMENT_KEYS}
 
 
@@ -1499,9 +1705,9 @@ def _extract_requested(*statuses):
                 value = request[key]
                 if value is None and key not in ("bitrate_mbps", "max_size"):
                     value = UNKNOWN
-                combined[key] = value
+                combined[key] = _sanitize_requested_value(key, value)
             elif key in ("bitrate_mbps", "max_size") and key in data:
-                combined[key] = data[key]
+                combined[key] = _sanitize_requested_value(key, data[key])
     return {key: combined.get(key, UNKNOWN) for key in REQUESTED_KEYS}
 
 
@@ -1569,17 +1775,16 @@ def build_report(
     collection = _as_dict(collection)
     observations = _collect_observations(collection)
     raw_expected = collection.get("instance")
-    if not isinstance(raw_expected, dict):
+    if not _instance_present(raw_expected):
         raw_expected = None
         for observation in observations:
             instance = observation.get("instance")
-            if isinstance(instance, dict) and (
-                "pid" in instance or "start_id" in instance
-            ):
+            if _instance_present(instance):
                 raw_expected = instance
                 break
-    tracking = _instance_tracking(collection, raw_expected, observations)
     instance = _normalize_instance(raw_expected)
+    expected_instance = instance if _instance_present(instance) else None
+    tracking = _instance_tracking(collection, expected_instance, observations)
     generations = tracking["observed_generations"]
     generation = generations[0] if generations else UNKNOWN
 
@@ -1618,7 +1823,7 @@ def build_report(
         if presentmon is None:
             presentmon = analyze_presentmon(
                 data,
-                target_instance=raw_expected,
+                target_instance=expected_instance,
                 window=analysis_window,
                 presentmon_meta=meta,
                 swapchain=swapchain,
@@ -1718,6 +1923,7 @@ def build_report(
         "PresentMon rows are OS/driver reported timings, not independent physical screen measurements.",
         "Program frames and PresentMon present rows are summarized over the same time window only; no per-frame attribution is made.",
         "A recent-sample latency window is not a half-hour aggregate.",
+        "Program latency uses one bounded window (trace window or recent <=240-sample session ring); no long-run aggregate is computed, drops are not tracked, and P95 values from separate windows are never averaged.",
     ]
     if presentmon_status == "not_measured":
         limitations.append(
@@ -1730,7 +1936,7 @@ def build_report(
         "generated_at_ms": _int_value(collection.get("generated_at_ms"))
         if _int_value(collection.get("generated_at_ms")) is not None
         else int(time.time() * 1000),
-        "session": collection.get("session", UNKNOWN) or UNKNOWN,
+        "session": _sanitize_session(collection.get("session", UNKNOWN)),
         "instance": instance,
         "generation": generation,
         "requested": requested,
@@ -1841,6 +2047,20 @@ def render_markdown(report):
     lines.append(
         "- evidence: callback start only; not GPU completion or physical display"
     )
+    sampling = program.get("sampling_bounds") or {}
+    lines.append(
+        "- sampling_bounds: scope=%s max_samples_per_segment=%s drops_tracked=%s "
+        "cross_window_p95_averaged=%s long_run_aggregate=%s"
+        % (
+            _fmt(sampling.get("scope")),
+            _fmt(sampling.get("max_samples_per_segment")),
+            _fmt(sampling.get("drops_tracked")),
+            _fmt(sampling.get("cross_window_p95_averaged")),
+            _fmt(sampling.get("long_run_aggregate")),
+        )
+    )
+    if sampling.get("note"):
+        lines.append("- sampling_note: %s" % sampling.get("note"))
     for name in SEGMENT_NAMES:
         segment = (program.get("segments") or {}).get(name) or {}
         if segment.get("status") == "not_measured":
@@ -2042,6 +2262,231 @@ def _generate_session():
 def _sanitize_code(code):
     text = str(code) if code is not None else ""
     return text if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", text) else "error"
+
+
+def _sanitize_device_entry(value):
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    transport = value.get("transport_id")
+    if isinstance(transport, str) and (
+        transport == "demo" or re.fullmatch(r"[0-9]{1,20}", transport)
+    ):
+        out["transport_id"] = transport
+    else:
+        out["transport_id"] = UNKNOWN
+    connection = value.get("connection")
+    out["connection"] = (
+        connection if connection in DEVICE_CONNECTIONS else UNKNOWN
+    )
+    status = value.get("status")
+    out["status"] = status if status in DEVICE_STATUSES else UNKNOWN
+    for key in ("offline", "selectable"):
+        out[key] = _safe_bool(value.get(key))
+    return out
+
+
+def _sanitize_video_data(value):
+    src = _as_dict(value)
+    out = {}
+    for key in (
+        "active",
+        "paint_independent_of_decode",
+        "displayed_frame_ready",
+        "frame_shown",
+        "frozen",
+    ):
+        if key in src:
+            out[key] = _safe_bool(src[key])
+    for key in (
+        "epoch",
+        "frame_seq",
+        "decoded_frames",
+        "painted_frames",
+        "skipped_frames",
+    ):
+        if key in src:
+            out[key] = _sanitize_uint(src[key])
+    for key in ("width", "height"):
+        if key in src:
+            out[key] = _sanitize_nullable_uint(src[key])
+    return out
+
+
+def _sanitize_trace_meta(value):
+    src = _as_dict(value)
+    out = {}
+    if "active" in src:
+        out["active"] = _safe_bool(src["active"])
+    for key in ("interval_ms", "max_samples", "sample_count"):
+        if key in src:
+            out[key] = _sanitize_uint(src[key])
+    if "started_at_ms" in src:
+        out["started_at_ms"] = _sanitize_nullable_uint(src["started_at_ms"])
+    if "stopped_reason" in src:
+        value = src["stopped_reason"]
+        out["stopped_reason"] = None if value is None else _sanitize_reason(value)
+    return out
+
+
+def _sanitize_latency_obj(value):
+    src = _as_dict(value)
+    out = {}
+    if "window_samples" in src:
+        out["window_samples"] = _sanitize_uint(src["window_samples"])
+    for name in SEGMENT_NAMES:
+        raw = src.get(name)
+        if not isinstance(raw, dict):
+            continue
+        segment = {}
+        for key in ("samples", "p50_us", "p95_us", "max_us"):
+            if key not in raw:
+                continue
+            number = _int_value(raw[key])
+            if key == "samples":
+                segment[key] = (
+                    number if number is not None and number >= 0 else 0
+                )
+            else:
+                segment[key] = (
+                    number if number is not None and number >= 0 else None
+                )
+        out[name] = segment
+    return out
+
+
+def _sanitize_trace_sample(value):
+    src = _as_dict(value)
+    out = {}
+    for key in (
+        "t_ms",
+        "generation",
+        "video_epoch",
+        "decoded_frames",
+        "painted_frames",
+        "skipped_frames",
+    ):
+        if key in src:
+            out[key] = _sanitize_uint(src[key])
+    for key in ("displayed_frame_ready", "error"):
+        if key in src:
+            out[key] = _safe_bool(src[key])
+    if "state" in src:
+        out["state"] = _safe_token(src["state"])
+    if "instance_id" in src:
+        out["instance_id"] = _sanitize_start_id(src["instance_id"])
+    for key in ("focused", "minimized", "remote_session"):
+        if key in src:
+            value = src[key]
+            out[key] = value if isinstance(value, bool) else UNKNOWN
+    return out
+
+
+def _sanitize_trace_data(value, *, start):
+    src = _as_dict(value)
+    out = {}
+    if "active" in src:
+        out["active"] = _safe_bool(src["active"])
+    if "stopped_reason" in src:
+        value = src["stopped_reason"]
+        out["stopped_reason"] = None if value is None else _sanitize_reason(value)
+    for key in (
+        "interval_ms",
+        "max_samples",
+        "sample_count",
+        "duration_ms",
+    ):
+        if key in src:
+            out[key] = _sanitize_uint(src[key])
+    for key in ("started_at_ms", "stopped_at_ms"):
+        if key in src:
+            out[key] = _sanitize_nullable_uint(src[key])
+    for key in ("started_qpc_us", "stopped_qpc_us"):
+        if key in src:
+            out[key] = _sanitize_nullable_uint(src[key])
+    if "generation" in src:
+        out["generation"] = _sanitize_uint(src["generation"])
+    if "state" in src:
+        out["state"] = _safe_token(src["state"])
+    if "instance" in src and _instance_present(src["instance"]):
+        out["instance"] = _normalize_instance(src["instance"])
+    if "latency" in src and isinstance(src["latency"], dict):
+        out["latency"] = _sanitize_latency_obj(src["latency"])
+    if not start and isinstance(src.get("samples"), list):
+        out["samples"] = [
+            _sanitize_trace_sample(sample)
+            for sample in src["samples"]
+            if isinstance(sample, dict)
+        ]
+    return out
+
+
+def _sanitize_status_data(value):
+    src = _as_dict(value)
+    out = {}
+    if "state" in src:
+        out["state"] = _safe_token(src["state"])
+    if "offline" in src:
+        out["offline"] = _safe_bool(src["offline"])
+    if "generation" in src:
+        out["generation"] = _sanitize_uint(src["generation"])
+    if "current_device" in src:
+        out["current_device"] = _sanitize_device_entry(src["current_device"])
+    for key in ("bitrate_mbps", "max_size"):
+        if key in src:
+            value = src[key]
+            out[key] = None if value is None else _sanitize_uint(value)
+    if "video" in src:
+        out["video"] = _sanitize_video_data(src["video"])
+    if "input_armed" in src:
+        out["input_armed"] = _safe_bool(src["input_armed"])
+    if "error" in src:
+        out["error"] = _sanitize_error(src["error"])
+    if "trace" in src:
+        out["trace"] = _sanitize_trace_meta(src["trace"])
+    if "instance" in src and _instance_present(src["instance"]):
+        out["instance"] = _normalize_instance(src["instance"])
+    if "requested" in src:
+        out["requested"] = _sanitize_requested_obj(src["requested"])
+    if "environment" in src:
+        out["environment"] = _sanitize_environment_obj(src["environment"])
+    if "qpc_us" in src:
+        out["qpc_us"] = _sanitize_nullable_uint(src["qpc_us"])
+    return out
+
+
+def _sanitize_metrics_data(value):
+    src = _as_dict(value)
+    out = {}
+    if "state" in src:
+        out["state"] = _safe_token(src["state"])
+    for key in (
+        "generation",
+        "video_epoch",
+        "decoded_frames",
+        "painted_frames",
+        "skipped_frames",
+    ):
+        if key in src:
+            out[key] = _sanitize_uint(src[key])
+    for key in (
+        "session_active",
+        "paint_independent_of_decode",
+        "displayed_frame_ready",
+        "input_armed",
+        "trace_active",
+    ):
+        if key in src:
+            out[key] = _safe_bool(src[key])
+    if "error" in src:
+        out["error"] = _sanitize_error(src["error"])
+    if "latency" in src and isinstance(src["latency"], dict):
+        out["latency"] = _sanitize_latency_obj(src["latency"])
+    if "instance" in src and _instance_present(src["instance"]):
+        out["instance"] = _normalize_instance(src["instance"])
+    if "qpc_us" in src:
+        out["qpc_us"] = _sanitize_nullable_uint(src["qpc_us"])
+    return out
 
 
 def _cli_result(ok, session, command, data=None, error_code=None, exit_code=None):
@@ -2365,10 +2810,13 @@ def collect(
         if not result.get("ok") or not isinstance(result.get("data"), dict):
             return
         data = result["data"]
-        instance = data.get("instance") if isinstance(data.get("instance"), dict) else None
-        if isinstance(instance, dict) and (
-            "pid" in instance or "start_id" in instance
-        ):
+        raw_instance = data.get("instance")
+        instance = (
+            _normalize_instance(raw_instance)
+            if _instance_present(raw_instance)
+            else None
+        )
+        if isinstance(instance, dict):
             if expected_instance is None:
                 expected_instance = dict(instance)
             else:
@@ -2382,7 +2830,7 @@ def collect(
                     "at_ms": at_ms,
                     "pid": instance.get("pid"),
                     "start_id": instance.get("start_id"),
-                    "generation": data.get("generation"),
+                    "generation": _int_value(data.get("generation")),
                 }
             )
 
@@ -2471,7 +2919,7 @@ def collect(
         add_error("startup", "endpoint_timeout")
         return export()
     collection["endpoint_reachable"] = True
-    latest_status = status_result["data"]
+    latest_status = _sanitize_status_data(status_result["data"])
 
     # Wait for the user's manual selection/preview to produce video frames.
     if wait_ready > 0:
@@ -2499,7 +2947,7 @@ def collect(
     )
     observe("status_before", status_before_result, wall_ms())
     if status_before_result.get("ok"):
-        latest_status = status_before_result["data"]
+        latest_status = _sanitize_status_data(status_before_result["data"])
         collection["status_before"] = latest_status
     else:
         collection["status_before"] = latest_status
@@ -2537,11 +2985,12 @@ def collect(
     started_by_us = False
     if trace_start_result.get("ok") and isinstance(trace_start_result.get("data"), dict):
         started_by_us = True
-        collection["trace"]["started"] = trace_start_result["data"]
-        trace_start_wall = _int_value(trace_start_result["data"].get("started_at_ms"))
-        trace_start_qpc = _int_value(
-            trace_start_result["data"].get("started_qpc_us")
+        trace_start_data = _sanitize_trace_data(
+            trace_start_result["data"], start=True
         )
+        collection["trace"]["started"] = trace_start_data
+        trace_start_wall = _int_value(trace_start_data.get("started_at_ms"))
+        trace_start_qpc = _int_value(trace_start_data.get("started_qpc_us"))
     else:
         code = trace_start_result.get("error_code") or "unavailable"
         collection["trace"]["error"] = _sanitize_code(code)
@@ -2566,21 +3015,23 @@ def collect(
         metrics_result = invoke_cli(
             exe, session, "metrics", timeout_ms=cli_timeout_ms, runner=runner
         )
+        poll_data = (
+            _sanitize_metrics_data(metrics_result.get("data"))
+            if metrics_result.get("ok")
+            else None
+        )
         poll = {
             "at_ms": poll_at,
             "ok": bool(metrics_result.get("ok")),
             "command": "metrics",
-            "data": metrics_result.get("data")
-            if metrics_result.get("ok")
-            else None,
+            "data": poll_data,
         }
         if not metrics_result.get("ok"):
             poll["error_code"] = metrics_result.get("error_code") or "unavailable"
             add_error("metrics", poll["error_code"])
         else:
             observe("metrics_poll", metrics_result, poll_at)
-            data = metrics_result.get("data") or {}
-            qpc = _int_value(data.get("qpc_us"))
+            qpc = _int_value(poll_data.get("qpc_us"))
             if qpc is not None:
                 last_metrics_qpc = qpc
         collection["metrics_polls"].append(poll)
@@ -2607,12 +3058,15 @@ def collect(
     trace_stop_qpc = None
     if started_by_us:
         if trace_stop_result.get("ok") and isinstance(trace_stop_result.get("data"), dict):
-            collection["trace"]["stopped"] = trace_stop_result["data"]
-            trace_stop_wall = _int_value(trace_stop_result["data"].get("stopped_at_ms"))
-            trace_stop_qpc = _int_value(trace_stop_result["data"].get("stopped_qpc_us"))
+            trace_stop_data = _sanitize_trace_data(
+                trace_stop_result["data"], start=False
+            )
+            collection["trace"]["stopped"] = trace_stop_data
+            trace_stop_wall = _int_value(trace_stop_data.get("stopped_at_ms"))
+            trace_stop_qpc = _int_value(trace_stop_data.get("stopped_qpc_us"))
             if trace_stop_wall is None:
-                started_at = _int_value(trace_stop_result["data"].get("started_at_ms"))
-                duration_ms = _int_value(trace_stop_result["data"].get("duration_ms"))
+                started_at = _int_value(trace_stop_data.get("started_at_ms"))
+                duration_ms = _int_value(trace_stop_data.get("duration_ms"))
                 if started_at is not None and duration_ms is not None:
                     trace_stop_wall = started_at + duration_ms
         else:
@@ -2646,7 +3100,9 @@ def collect(
     )
     observe("status_after", status_after_result, wall_ms())
     if status_after_result.get("ok"):
-        collection["status_after"] = status_after_result["data"]
+        collection["status_after"] = _sanitize_status_data(
+            status_after_result["data"]
+        )
     else:
         collection["status_after"] = collection["status_before"]
         add_error("status", status_after_result.get("error_code") or "unavailable")

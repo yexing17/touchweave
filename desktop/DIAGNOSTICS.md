@@ -63,6 +63,7 @@ stdout 固定为**单行纯 ASCII JSON**（非 ASCII 以 `\uXXXX` 转义，Pytho
 - `capture` 只接受显式命令且仅在 `frame_shown` 为真、当前帧序号等于已绘制序号（`PaintStats::last_seq`）且帧存在时成功；首帧尚未绘制前返回 `no_displayed_frame`。启动和普通查询不采集画面。
 - 诊断命令集合不含任何按键、鼠标、触摸、自动接管或前台保护修改；`select` 只复用现有选机并落到只读预览。
 - 新增状态/环境/时间线字段不包含路径、序列号、画面或键值；`process_name` 仅为当前可执行文件名（非完整路径），GPU 仅记录类别而非型号/序列号。报告工具只输出白名单字段。
+- `diag_report.py` 的 `sample` 集合与 `report` 报告均按字段和值白名单落盘：CLI 返回的未知/新增字段不会进入集合；`process_name` 去目录取基名，`start_id` 仅接受 `PID-微秒` 数字形状，环境/请求/状态等枚举仅保留小写安全 token（合法未来值保留，路径、私标记或原始文本归一为 `"unknown"`），错误仅保留形状校验后的 `code`，PresentMon 原始行/单元格/交换链地址/应用路径/CSV 路径均不外泄。
 
 ## 实例、请求值与运行环境
 
@@ -110,7 +111,7 @@ python -I desktop/diag_report.py report --status status.json --metrics metrics.j
   --trace-stop trace-stop.json --presentmon-csv PresentMon.csv --format json
 ```
 
-- `sample` 只发送 `status` / `metrics` / `trace-start` / `trace-stop`；记录 `touchweave.diag.collection.v1`（`status_before`、`status_after`、`metrics_polls`、`trace`、实例观察与白名单错误码）。不调用 `select`/`capture`/`stop`/`back`/`close`。GUI 只启动一次；后续全部为本机文件 IPC 子进程，不激活/切换窗口。
+- `sample` 只发送 `status` / `metrics` / `trace-start` / `trace-stop`；记录 `touchweave.diag.collection.v1`（`status_before`、`status_after`、`metrics_polls`、`trace`、实例观察与白名单错误码）。写盘前逐层白名单化 `status`/`metrics`/`trace-start`/`trace-stop`/实例/时延段，丢弃 CLI 额外字段与未识别设备字段；不调用 `select`/`capture`/`stop`/`back`/`close`。GUI 只启动一次；后续全部为本机文件 IPC 子进程，不激活/切换窗口。
 - `sample --presentmon-exe ...` 调用 `--process_id <GUI PID> --timed <s> --terminate_after_timed --output_file <csv> --no_console_stats --qpc_time_ms --session_name <唯一名>`；不使用 `--stop_existing_session`/`--terminate_existing_session`。工具缺失、权限不足、提前退出或超时仅在集合/报告中标记（`tool_missing`/`tool_permission_denied`/`incomplete`），不阻断 CLI 采样或投屏，也不改退出码；CSV 路径不写入集合或报告。
 - `report` 输入集合或单条 CLI JSON 信封；输出 `touchweave.diag.report.v1`，固定分节：`program`（七段回调统计，跟踪窗口优先，缺样本给 `missing_reason`）、`presentmon`（呈现模式、提交到显示等待、显示时长、未显示行、显示变化间隔等）、`correlation`、`layers`、`physical_display`、`limitations`。报告缺失/不可读/权限不足的 PresentMon 时仍生成并返回 0（仅集合输入本身无效返回 2）。
 
@@ -124,6 +125,7 @@ python -I desktop/diag_report.py report --status status.json --metrics metrics.j
 ### 分段、缺失与归因边界
 
 - `program.segments`：每个七段指标 `samples`、`p50_us`、`p95_us`、`max_us`、`status`、`missing_reason`（`no_samples_in_window`/`latency_unavailable`/`missing_segment`）。`paint` 仅到绘制回调开始，不是 GPU 完成或屏幕点亮。
+- `program.sampling_bounds`：明确单窗口边界，`scope` 为 `trace_window` / `recent_session_ring` / `none`，`max_samples_per_segment=240`，`drops_tracked=false`、`cross_window_p95_averaged=false`、`long_run_aggregate=false`。程序分位数只来自单个有界窗口（trace 窗口，或最近 ≤240 样本环）；更早样本、冻结/恢复/重置/代次或 epoch 变化清除的样本、trace 满额自动停止后的样本都不计入，CLI 不跟踪被覆盖/丢弃条数，也从不平均多个窗口的 P95。`metrics` 汇总标注 `latency_source=recent_metrics`（`scope=recent_session_ring`），不冒充全程统计；本工具不实现长测汇总。
 - `presentmon.sections`：`present_mode`/`present_runtime`（白名单归类，未知归 `other`/`Other`）；`submit_to_display_wait`（`MsUntilDisplayed`，提交到系统报告显示）；`display_duration`（`DisplayedTime`）；`display_change_interval`（`MsBetweenDisplayChange`）；`present_api_duration`（`MsInPresentAPI`）；`between_presents`（`MsBetweenPresents`）；`gpu_completion_wait`（`MsRenderPresentLatency`，Present 到 GPU 完成）；`display_latency`（`DisplayLatency`，帧起点到显示，和 `MsUntilDisplayed` 不同）；`undisplayed`（`DisplayedTime=NA` 的未显示行数与比例）；`anomalies`（负值等异常样本，保留计数/数值但不进分位数）。每个数值指标分别给出 `samples`、`min/p50/p95/max` 与缺失原因计数：`not_displayed`、`empty`、`na`、`invalid`、`negative`、`missing_column`。
 - `correlation.mode` 固定为 `aggregate_same_window_only`：程序帧与 PresentMon 行没有共享帧/Present 标识，不按时间接近把单行认领给程序帧（`per_frame_pairing=false`、`paired_samples=0`）。仅当实例 `start_id` 一致、代次未变化、PresentMon 完整可用、交换链唯一/已选、共享时基窗口有效时才标记 `same_window_aggregate=true`；否则拒绝归因并给原因（`instance_mismatch`、`generation_changed`、`presentmon_partial`/`presentmon_not_measured`、`swapchain_unavailable`、`timebase_unknown`）。报告说明未来做逐帧归因所需条件（共享唯一标识 + 同一有界时钟 + 完整代次匹配）。
 - `physical_display.measured` 恒为 `false`：PresentMon 是操作系统/驱动报告的呈现与显示计时，不是独立物理屏幕点亮证据；粗粒度统计不给出物理显示结论。`program_paint_callback`、`system_present_api`、`gpu_completion`、`system_reported_display`、`physical_display` 在 `layers` 中分列。
@@ -161,3 +163,10 @@ python -I -m unittest discover -s desktop/tests -p "test_diag_report.py"
 - **真实离线窗口冒烟**：用本次构建的内层 EXE 与根目录 `m0-test-13fa13d` 运行资产在 `bin/t38` 的忽略目录启动单一 `--offline --diagnostics` 会话；`desktop/diag_report.py sample --offline --duration 5` 后台采样，测试线程仅用现有 `--cli ... select demo --max-size 0` 进入演示预览，未切窗、未点击、未采图、未操作手机；最后仅对本会话调用 `close`，自有 PID 正常退出。
 - **实录结果**：同一 `start_id` 跨 status/metrics/trace 一致，`generation=1`；环境为 `backend=vulkan`、`gpu_class=integrated_gpu`、`refresh_hz=60`、`window_size=[1110,680]`、`display_size=[1920,1080]`、`scale="1.000"`、`focused=false`、`minimized=false`、`remote_session=true`、`session_class="remote_disconnected"`。`requested` 为 8 Mbps / 原生 / wgpu / auto / auto_vsync / 请求最大帧延迟 2（wgpu 默认）；`program` 的 `publish_to_prepare`/`prepare_to_paint`/`publish_to_paint` 各 5 样本（离线演示不记 `decode_call`/`decoded_to_publish`），输入相关及未接管段 0 样本并给 `missing_reason`；`presentmon` 因工具缺失为 `not_measured (tool_missing)`，采集与报告仍成功导出且不含路径；`correlation` 拒绝同一窗口归因，`physical_display.measured=false`。
 - **边界**：当时为断开 RDP 会话（`remote_disconnected`、窗口 `focused=false`），样本仅用于保护/离线路径与工具链路验证，不代表正常本地前台呈现效果、物理屏幕结果或真机/真实 PresentMon 采集；真实 PresentMon 采集与前景呈现仍为未测。
+
+## T71 隐私、旧格式兼容与采样边界（2026-12-27）
+
+- **隐私白名单**：`test_diag_report.py` 用合成设备/CLI 数据植入私有标记（额外设备序列号/名称、私路径、键值记录、迁移目录、CLI/PresentMon 额外字段、原始 CSV 单元格/交换链地址/未知枚举），校验 `collect` 写出的集合与 JSON/Markdown 报告均不包含标记与目录路径；`process_name` 保留基名，私标记/路径/非法形状值归一为 `"unknown"`，合法小写未来 token（如 `webgpu_next`/`session_lost`）保留。默认路径仍只发送 `status`/`metrics`/`trace-start`/`trace-stop`，无 `capture`/`select`/`stop`/`back`/`close` 命令。
+- **旧 CLI JSON 兼容**：合成旧版 `--cli` 信封（无 `instance`/`requested`/`environment`/`qpc_us` 与 trace 新字段）经 `report --status/--metrics/--trace-stop` 及 `sample` 消费成功；旧字段含义、退出码与超时保持，缺项明确为 `"unknown"`/缺测原因，未知新增字段被安全忽略（不进入集合/报告）。
+- **采样边界**：覆盖 trace 满 240 样本自动停止（`limit_reached`）、提前 `trace-stop`、旧格式无 `stopped_at_ms` 的窗口回退、无 trace 时 `recent_metrics` 仅标 `recent_session_ring`、长测不做聚合/不平均多窗口 P95、丢样不虚报；Rust `diag_cli`/`latency` 覆盖 trace 240 上限、冻结/恢复与重置清零、跨代次样本隔离、超时/拒绝码与实例/实例 ID 追踪。
+- **未测项**：真实 Windows 前台窗口与真实 PresentMon 采集、真机/ADB、长时（≥30 分钟）实采汇总、非 Windows 平台；本轮未操作手机、GUI 或 GitHub。
