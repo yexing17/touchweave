@@ -741,6 +741,324 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(report["presentmon"]["rows"]["matched"], 2)
         self.assertTrue(report["correlation"]["same_window_aggregate"])
 
+    def test_public_report_sanitizes_whitelisted_values_and_keeps_safe_future_tokens(self):
+        collection = make_collection()
+        status = make_status()
+        status["environment"] = make_environment(
+            backend="C:\\Users\\private_user\\PRIVATE_ENV",
+            gpu_class="PRIVATE_GPU_CLASS",
+            refresh_hz="PRIVATE_REFRESH",
+            window_size=["PRIVATE", 680],
+            display_size=[1920, "PRIVATE"],
+            scale="C:\\PRIVATE\\SCALE",
+            native_scale="PRIVATE_SCALE",
+            focused="PRIVATE_FOCUS",
+            minimized=0,
+            fullscreen="yes",
+            remote_session="no",
+            session_class="PRIVATE SESSION CLASS",
+        )
+        status["requested"] = make_requested(
+            bitrate_mbps="PRIVATE_BITRATE",
+            max_size="PRIVATE_SIZE",
+            renderer="PRIVATE_RENDERER",
+            backend="C:\\PRIVATE\\BACKEND",
+            present_mode="PRIVATE MODE",
+            max_frame_latency="PRIVATE_LATENCY",
+            max_frame_latency_source="PRIVATE_SOURCE",
+        )
+        collection["session"] = "PRIVATE SESSION/path"
+        bad_instance = {
+            "pid": 4321,
+            "process_name": "C:\\Users\\private_user\\secret\\touchweave-m0.exe",
+            "started_at_ms": "PRIVATE_START",
+            "start_id": "PRIVATE-START-ID",
+            "private_cwd": "PRIVATE_CWD",
+        }
+        status["instance"] = bad_instance
+        collection["status_before"] = status
+        collection["status_after"] = status
+        collection["metrics_polls"][0]["data"]["instance"] = bad_instance
+        collection["trace"]["started"]["instance"] = bad_instance
+        collection["trace"]["stopped"]["instance"] = bad_instance
+        collection["instance"] = bad_instance
+        collection["metrics_polls"][0]["data"]["state"] = "PRIVATE_STATE"
+        collection["trace"]["stopped"]["stopped_reason"] = "PRIVATE_REASON"
+        report = diag_report.build_report(collection)
+        text = json.dumps(report) + diag_report.render_markdown(report)
+        for marker in (
+            "private_user",
+            "PRIVATE_ENV",
+            "PRIVATE_GPU_CLASS",
+            "PRIVATE_REFRESH",
+            "PRIVATE_SIZE",
+            "PRIVATE_RENDERER",
+            "PRIVATE_LATENCY",
+            "PRIVATE_SOURCE",
+            "PRIVATE_START",
+            "PRIVATE-START-ID",
+            "PRIVATE_CWD",
+            "PRIVATE_STATE",
+            "PRIVATE_REASON",
+            "PRIVATE SESSION",
+        ):
+            self.assertNotIn(marker, text)
+        self.assertEqual(report["session"], "unknown")
+        self.assertEqual(
+            report["instance"],
+            {
+                "pid": 4321,
+                "process_name": "touchweave-m0.exe",
+                "started_at_ms": "unknown",
+                "start_id": "unknown",
+            },
+        )
+        env = report["environment"]
+        for key in diag_report.ENVIRONMENT_KEYS:
+            if key not in ("window_size", "display_size"):
+                self.assertEqual(env[key], "unknown", key)
+        self.assertEqual(env["window_size"], "unknown")
+        self.assertEqual(env["display_size"], "unknown")
+        requested = report["requested"]
+        for key in diag_report.REQUESTED_KEYS:
+            self.assertEqual(requested[key], "unknown", key)
+        self.assertEqual(report["program"]["counters"]["state"], "unknown")
+        self.assertEqual(report["program"]["trace"]["stopped_reason"], "unknown")
+
+        future = make_collection()
+        future_status = make_status()
+        future_status["environment"] = make_environment(
+            backend="webgpu_next",
+            gpu_class="npu",
+            session_class="remote_locked",
+        )
+        future_status["requested"] = make_requested(
+            renderer="wgpu_next", present_mode="auto_no_vsync"
+        )
+        future_status["instance"] = dict(
+            INSTANCE,
+            process_name="C:\\Program Files\\TouchWeave\\touchweave-m0-v2.exe",
+        )
+        future["status_before"] = future_status
+        future["status_after"] = future_status
+        future["instance"] = future_status["instance"]
+        future["metrics_polls"][0]["data"]["instance"] = future_status["instance"]
+        future["trace"]["started"]["instance"] = future_status["instance"]
+        future["trace"]["stopped"]["instance"] = future_status["instance"]
+        future["trace"]["stopped"]["stopped_reason"] = "session_lost"
+        future["status_before"]["video"]["state"] = "preview"
+        report = diag_report.build_report(future)
+        self.assertEqual(report["environment"]["backend"], "webgpu_next")
+        self.assertEqual(report["environment"]["gpu_class"], "npu")
+        self.assertEqual(report["environment"]["session_class"], "remote_locked")
+        self.assertEqual(report["requested"]["renderer"], "wgpu_next")
+        self.assertEqual(report["requested"]["present_mode"], "auto_no_vsync")
+        self.assertEqual(
+            report["instance"]["process_name"], "touchweave-m0-v2.exe"
+        )
+        self.assertEqual(report["program"]["trace"]["stopped_reason"], "session_lost")
+
+    def test_presentmon_raw_cells_and_unknown_enum_markers_never_echo(self):
+        rows = [
+            pm_row(
+                application="C:\\Users\\private_user\\Secret\\touchweave-m0.exe",
+                swapchain="0xPRIVATEADDR",
+                present_mode="PRIVATE_MODE",
+                runtime="PRIVATE_RUNTIME",
+                qpc_ms="1100",
+                until_displayed="8.0",
+            ),
+            pm_row(
+                qpc_ms="1200",
+                until_displayed="9.0",
+                swapchain="0xPRIVATEADDR",
+                present_mode="PRIVATE_MODE",
+                runtime="PRIVATE_RUNTIME",
+            ),
+        ]
+        report = diag_report.build_report(
+            make_collection(), presentmon_csv=encode_csv(rows)
+        )
+        text = json.dumps(report) + diag_report.render_markdown(report)
+        for marker in (
+            "private_user",
+            "0xPRIVATEADDR",
+            "PRIVATE_MODE",
+            "PRIVATE_RUNTIME",
+        ):
+            self.assertNotIn(marker, text)
+        self.assertEqual(
+            report["presentmon"]["sections"]["present_mode"]["counts"],
+            {"other": 2},
+        )
+        self.assertEqual(
+            report["presentmon"]["sections"]["present_runtime"]["counts"],
+            {"Other": 2},
+        )
+
+    def test_trace_limit_early_stop_and_recent_metrics_do_not_claim_full_run(self):
+        collection = make_collection()
+        stopped = collection["trace"]["stopped"]
+        stopped["stopped_reason"] = "limit_reached"
+        stopped["sample_count"] = 240
+        stopped["duration_ms"] = 60000
+        stopped["stopped_at_ms"] = WINDOW_START_MS + 60000
+        stopped["stopped_qpc_us"] = WINDOW_QPC_START_US + 60000000
+        stopped["latency"] = make_latency_with(240)
+        collection["window"]["ended_at_ms"] = WINDOW_START_MS + 60000
+        collection["window"]["qpc_stopped_us"] = WINDOW_QPC_START_US + 60000000
+        collection["metrics_polls"].append(
+            {
+                "at_ms": WINDOW_START_MS + 90000,
+                "ok": True,
+                "command": "metrics",
+                "data": make_metrics(latency=make_latency_with(240, value=900)),
+            }
+        )
+        report = diag_report.build_report(collection)
+        self.assertEqual(report["observation_window"]["duration_ms"], 60000)
+        self.assertEqual(report["program"]["latency_source"], "trace_window")
+        self.assertEqual(report["program"]["latency_window_samples"], 240)
+        bounds = report["program"]["sampling_bounds"]
+        self.assertEqual(bounds["scope"], "trace_window")
+        self.assertEqual(bounds["max_samples_per_segment"], 240)
+        self.assertFalse(bounds["drops_tracked"])
+        self.assertFalse(bounds["cross_window_p95_averaged"])
+        self.assertFalse(bounds["long_run_aggregate"])
+        markdown = diag_report.render_markdown(report)
+        self.assertIn("sampling_bounds", markdown)
+        self.assertIn("never averaged", markdown)
+
+        recent = make_collection()
+        recent.pop("trace")
+        recent["metrics_polls"] = [
+            {
+                "at_ms": WINDOW_START_MS + 500,
+                "ok": True,
+                "command": "metrics",
+                "data": make_metrics(latency=make_latency_with(240)),
+            }
+        ]
+        recent_report = diag_report.build_report(recent)
+        self.assertEqual(
+            recent_report["program"]["latency_source"], "recent_metrics"
+        )
+        bounds = recent_report["program"]["sampling_bounds"]
+        self.assertEqual(bounds["scope"], "recent_session_ring")
+        self.assertFalse(bounds["long_run_aggregate"])
+        self.assertFalse(bounds["cross_window_p95_averaged"])
+        self.assertIn(
+            "recent", " ".join(recent_report["limitations"]).lower()
+        )
+
+        early = make_collection()
+        stopped = early["trace"]["stopped"]
+        stopped["stopped_reason"] = "requested"
+        stopped["sample_count"] = 2
+        stopped["duration_ms"] = 500
+        stopped["stopped_at_ms"] = WINDOW_START_MS + 500
+        stopped["latency"] = make_latency_with(2)
+        early["window"]["ended_at_ms"] = WINDOW_START_MS + 500
+        early_report = diag_report.build_report(early)
+        self.assertEqual(early_report["observation_window"]["duration_ms"], 500)
+        self.assertEqual(
+            early_report["program"]["latency_source"], "trace_window"
+        )
+        self.assertEqual(
+            early_report["program"]["sampling_bounds"]["scope"], "trace_window"
+        )
+        self.assertEqual(
+            early_report["program"]["segments"]["decode_call"]["samples"], 2
+        )
+
+    def test_old_cli_json_fixture_keeps_old_fields_and_marks_missing_explicit(self):
+        # Direct report from the legacy envelopes written by an older --cli.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = {}
+            for name, value in [
+                ("status", make_old_status()),
+                ("metrics", make_old_metrics()),
+                ("trace", make_old_trace_stop()),
+            ]:
+                paths[name] = root / (name + ".json")
+                paths[name].write_text(
+                    json.dumps(envelope(name if name != "trace" else "trace-stop", value)),
+                    encoding="utf-8",
+                )
+            out = root / "report.json"
+            code = diag_report.main(
+                [
+                    "report",
+                    "--status",
+                    str(paths["status"]),
+                    "--metrics",
+                    str(paths["metrics"]),
+                    "--trace-stop",
+                    str(paths["trace"]),
+                    "--out",
+                    str(out),
+                ]
+            )
+            self.assertEqual(code, 0)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(report["instance"]["pid"], "unknown")
+            self.assertEqual(report["environment"]["backend"], "unknown")
+            self.assertEqual(report["requested"]["bitrate_mbps"], 8)
+            self.assertEqual(report["requested"]["max_size"], 0)
+            self.assertEqual(report["requested"]["renderer"], "unknown")
+            self.assertEqual(report["generation"], 2)
+            self.assertEqual(report["program"]["status"], "measured")
+            self.assertEqual(report["program"]["latency_source"], "trace_window")
+            self.assertFalse(report["instance_tracking"]["consistent"])
+            self.assertEqual(
+                report["instance_tracking"]["reason"], "instance_missing"
+            )
+            self.assertEqual(
+                report["program"]["segments"]["publish_to_paint"]["samples"], 5
+            )
+            self.assertEqual(report["observation_window"]["duration_ms"], 1000)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            clock = FakeClock()
+            runner = OldFakeRunner()
+            collection = diag_report.collect(
+                "TouchWeave-M0-test.exe",
+                session="oldcli",
+                attach=True,
+                duration=0.2,
+                poll_interval=0.1,
+                wait_ready=1.0,
+                startup_timeout=1.0,
+                out_path=root / "collection.json",
+                report_out=root / "report.json",
+                runner=runner,
+                sleep=clock.sleep,
+                clock=clock.monotonic,
+                wall_ms=lambda: WINDOW_START_MS
+                + int((clock.t - 1000.0) * 1000),
+            )
+            self.assertTrue(collection["endpoint_reachable"])
+            self.assertNotIn("future_field", collection["status_before"])
+            self.assertNotIn("future_trace_field", collection["trace"]["stopped"])
+            written = json.loads(
+                (root / "collection.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(written["status_before"]["state"], "preview")
+            self.assertEqual(
+                written["status_before"]["video"]["decoded_frames"], 10
+            )
+            report = json.loads(
+                (root / "report.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(report["schema"], "touchweave.diag.report.v1")
+            self.assertEqual(report["instance"]["pid"], "unknown")
+            self.assertEqual(report["requested"]["bitrate_mbps"], 8)
+            self.assertEqual(report["program"]["status"], "measured")
+            for forbidden in ("select", "capture", "stop", "back", "close"):
+                self.assertNotIn(forbidden, runner.calls)
+
     def test_missing_tool_permission_and_incomplete_csv_are_not_fatal(self):
         collection = make_collection()
         for state, reason in [
@@ -846,6 +1164,84 @@ class ReportTest(unittest.TestCase):
             written = json.loads(out_path.read_text(encoding="utf-8"))
             self.assertEqual(written["schema"], "touchweave.diag.report.v1")
             self.assertEqual(written["presentmon"]["reason"], "file_missing")
+
+
+def make_latency_with(samples, *, value=100):
+    latency = {"window_samples": 240}
+    for index, name in enumerate(SEGMENT_NAMES):
+        if samples <= 0:
+            latency[name] = {
+                "samples": 0,
+                "p50_us": None,
+                "p95_us": None,
+                "max_us": None,
+            }
+        else:
+            base = value * (index + 1)
+            latency[name] = {
+                "samples": samples,
+                "p50_us": base,
+                "p95_us": base * 2,
+                "max_us": base * 3,
+            }
+    return latency
+
+
+def make_old_status():
+    """Pre-instance/environment CLI status fixture (old --cli JSON)."""
+    data = make_status()
+    for key in ("instance", "requested", "environment", "qpc_us"):
+        data.pop(key, None)
+    data["future_field"] = "ignored-by-consumers"
+    return data
+
+
+def make_old_metrics():
+    data = make_metrics()
+    for key in ("instance", "qpc_us"):
+        data.pop(key, None)
+    data["latency"]["future_metric"] = {"samples": 1}
+    return data
+
+
+def make_old_trace_start():
+    data = make_trace_start()
+    for key in ("instance", "started_qpc_us"):
+        data.pop(key, None)
+    return data
+
+
+def make_old_trace_stop():
+    data = make_trace_stop()
+    for key in ("instance", "started_qpc_us", "stopped_qpc_us", "stopped_at_ms"):
+        data.pop(key, None)
+    for sample in data["samples"]:
+        for key in (
+            "instance_id",
+            "focused",
+            "minimized",
+            "remote_session",
+        ):
+            sample.pop(key, None)
+    data["future_trace_field"] = {"raw": "ignored"}
+    return data
+
+
+class OldFakeRunner:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, session, command, args, timeout_ms):
+        self.calls.append(command)
+        if command == "status":
+            return envelope(command, make_old_status(), session)
+        if command == "metrics":
+            return envelope(command, make_old_metrics(), session)
+        if command == "trace-start":
+            return envelope(command, make_old_trace_start(), session)
+        if command == "trace-stop":
+            return envelope(command, make_old_trace_stop(), session)
+        raise AssertionError("unexpected CLI command %s" % command)
 
 
 class FakeClock:
@@ -1140,6 +1536,22 @@ class SamplerTest(unittest.TestCase):
             self.assertNotIn("ignored private detail", markdown)
             self.assertNotIn(str(root), markdown)
 
+    def test_recent_metrics_is_not_labeled_full_run_and_bounds_are_explicit(self):
+        collection = make_collection()
+        collection.pop("trace")
+        recent = collection["metrics_polls"][-1]["data"]
+        recent["latency"] = make_latency_with(240)
+        report = diag_report.build_report(collection)
+        self.assertEqual(report["program"]["latency_source"], "recent_metrics")
+        bounds = report["program"]["sampling_bounds"]
+        self.assertEqual(bounds["scope"], "recent_session_ring")
+        self.assertEqual(bounds["max_samples_per_segment"], 240)
+        self.assertFalse(bounds["long_run_aggregate"])
+        self.assertFalse(bounds["cross_window_p95_averaged"])
+        self.assertFalse(bounds["drops_tracked"])
+        markdown = diag_report.render_markdown(report)
+        self.assertIn("recent_session_ring", markdown)
+
     def test_instance_change_is_tracked_and_report_refuses_attribution(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1171,6 +1583,108 @@ class SamplerTest(unittest.TestCase):
             self.assertFalse(report["instance_tracking"]["consistent"])
             self.assertFalse(report["correlation"]["same_window_aggregate"])
             self.assertEqual(report["correlation"]["reason"], "instance_mismatch")
+
+    def test_sample_collection_and_report_drop_private_markers_from_cli_data(self):
+        class PrivateFakeRunner(FakeRunner):
+            def __call__(self, session, command, args, timeout_ms):
+                self.calls.append(command)
+                if command == "status":
+                    data = make_status()
+                    data["current_device"] = dict(
+                        data["current_device"],
+                        serial="PRIVATE_SERIAL",
+                        device_name="PRIVATE_DEVICE_NAME",
+                    )
+                    data["private_path"] = "C:\\Users\\private_user\\PRIVATE_PATH"
+                    data["environment"].update(
+                        backend="C:\\Users\\private_user\\PRIVATE_ENV",
+                        private_note="PRIVATE_ENV_NOTE",
+                    )
+                    data["requested"]["private_request"] = "PRIVATE_REQUEST"
+                    data["instance"] = dict(
+                        INSTANCE, private_cwd="PRIVATE_CWD"
+                    )
+                    return envelope(command, data, session)
+                if command == "metrics":
+                    data = make_metrics()
+                    data["key_log"] = "PRIVATE_KEYS"
+                    data["instance"] = dict(
+                        INSTANCE, private_cwd="PRIVATE_CWD"
+                    )
+                    for segment in data["latency"].values():
+                        if isinstance(segment, dict):
+                            segment["raw_cell"] = "PRIVATE_SEGMENT"
+                    return envelope(command, data, session)
+                if command == "trace-start":
+                    data = make_trace_start()
+                    data["private_trace"] = "PRIVATE_TRACE"
+                    return envelope(command, data, session)
+                if command == "trace-stop":
+                    data = make_trace_stop()
+                    data["private_trace"] = "PRIVATE_TRACE"
+                    for sample in data["samples"]:
+                        sample["key_value"] = "PRIVATE_KEY_SAMPLE"
+                    return envelope(command, data, session)
+                raise AssertionError("unexpected CLI command %s" % command)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            clock = FakeClock()
+            runner = PrivateFakeRunner()
+            collection = diag_report.collect(
+                "TouchWeave-M0-test.exe",
+                session="sess",
+                attach=True,
+                duration=0.2,
+                poll_interval=0.1,
+                wait_ready=1.0,
+                startup_timeout=1.0,
+                out_path=root / "collection.json",
+                report_out=root / "report.json",
+                runner=runner,
+                sleep=clock.sleep,
+                clock=clock.monotonic,
+                wall_ms=lambda: WINDOW_START_MS
+                + int((clock.t - 1000.0) * 1000),
+            )
+            collection_text = (root / "collection.json").read_text(encoding="utf-8")
+            report_text = (root / "report.json").read_text(encoding="utf-8")
+            for marker in (
+                "private_user",
+                "PRIVATE_SERIAL",
+                "PRIVATE_DEVICE_NAME",
+                "PRIVATE_PATH",
+                "PRIVATE_ENV",
+                "PRIVATE_ENV_NOTE",
+                "PRIVATE_REQUEST",
+                "PRIVATE_CWD",
+                "PRIVATE_KEYS",
+                "PRIVATE_SEGMENT",
+                "PRIVATE_TRACE",
+                "PRIVATE_KEY_SAMPLE",
+            ):
+                self.assertNotIn(marker, collection_text)
+                self.assertNotIn(marker, report_text)
+            status = collection["status_before"]
+            self.assertEqual(status["state"], "preview")
+            self.assertEqual(status["instance"]["pid"], 4321)
+            self.assertEqual(status["environment"]["backend"], "unknown")
+            self.assertEqual(status["requested"]["renderer"], "wgpu")
+            self.assertNotIn("serial", status["current_device"])
+            self.assertEqual(
+                collection["metrics_polls"][0]["data"]["latency"][
+                    "decode_call"
+                ]["samples"],
+                1,
+            )
+            self.assertEqual(
+                collection["trace"]["stopped"]["sample_count"], 3
+            )
+            report = json.loads(report_text)
+            self.assertEqual(report["environment"]["backend"], "unknown")
+            self.assertEqual(report["requested"]["renderer"], "wgpu")
+            self.assertEqual(report["program"]["status"], "measured")
+            self.assertIn("sampling_bounds", report["program"])
 
     def test_cli_subprocess_wrapper_uses_no_shell_and_sanitizes_errors(self):
         completed = subprocess.CompletedProcess(
