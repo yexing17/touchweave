@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'">
+<title>TouchWeave 屏幕采集计时</title>
+<style>
+* {box-sizing:border-box}
+html,body,#field,#edges,button {margin:0;position:fixed;inset:0;width:100%;height:100%;overflow:hidden;background:#000;touch-action:none}
+button {background:#142536;color:white;font:500 22px system-ui}
+#edges {background:transparent;pointer-events:none}
+#edges div {position:absolute;overflow:hidden}
+#edges i {position:absolute; inset:0; display:block; will-change:background-position}
+.x {width:100%;height:5vh;left:0;top:0}
+.x.end {top:auto;bottom:0;height:17vh}
+.y {width:8vw;top:5vh;bottom:17vh;left:0}
+.y.end {left:auto;right:0}
+.x i {background:repeating-linear-gradient(90deg,#ff2d55 0 24px,#ff9500 24px 48px,#34c759 48px 72px,#007aff 72px 96px,#af52de 96px 120px);background-size:240px 100%;animation:slideX .45s linear infinite}
+.y i {background:repeating-linear-gradient(0deg,#ff2d55 0 24px,#ff9500 24px 48px,#34c759 48px 72px,#007aff 72px 96px,#af52de 96px 120px);background-size:100% 240px;animation:slideY .4s linear infinite}
+@keyframes slideX {to{background-position:120px 0}}
+@keyframes slideY {to{background-position:0 120px}}
+.transform .x i {left:-120px;will-change:transform;animation-name:moveX}
+.transform .y i {top:-120px;will-change:transform;animation-name:moveY}
+@keyframes moveX {to{transform:translateX(120px)}}
+@keyframes moveY {to{transform:translateY(120px)}}
+#edges .end i {animation-direction:reverse}
+#code {position:fixed;left:12%;width:76%;top:35%;height:14%;display:flex;background:#777}
+#code span {flex:1;background:black}
+#code .white {background:white}
+</style>
+<div id="field"></div><div id="edges" hidden><div class="x"><i></i></div><div class="x end"><i></i></div><div class="y"><i></i></div><div class="y end"><i></i></div></div>
+<div id="code"></div><button id="start">TouchWeave · 点按进入横屏测试</button>
+<script>
+'use strict';
+const start = document.getElementById('start'), edges = document.getElementById('edges');
+const field = document.getElementById('field'), code = document.getElementById('code');
+const cells = Array.from({length: 25},()=>code.appendChild(document.createElement('span')));
+let armed = false, stopped = false, playing = false, current = 0;
+const sleep = ms => new Promise(r=>setTimeout(r,ms));
+const active = () => !document.hidden && document.hasFocus();
+const valid = () => active() && !!document.fullscreenElement && innerWidth>innerHeight;
+function post(route,data) {
+  return fetch(location.pathname+route,{method:'POST',credentials:'omit',cache:'no-store',
+    body:JSON.stringify(data)}).then(r=>{if (!r.ok) throw Error();return r.json()});
+}
+function endTest() {
+  if (stopped) return;
+  stopped = true;
+  navigator.sendBeacon(location.pathname+'stop','{}');
+  screen.orientation.unlock();
+  edges.hidden = code.hidden = true;
+  start.disabled = true; start.hidden = false; start.textContent = '计时已结束';
+  if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});
+}
+function mark(id) {
+  const marker=(0xB<<21)|(id<<4)|((~id)&15);
+  for (let b=0;b<25;b++) cells[b].className=(marker >>> (24-b))&1?'white':'';
+  field.style.background=id%2?'white':'black';
+}
+async function sync() {
+  const points=[];
+  for (let i=0;i<40;i++) {
+    if(stopped||!valid()) throw Error();
+    const t0=performance.now(); const [t1,t2]=await post('clock',{});
+    points.push([t0,t1,t2,performance.now()]);
+  }
+  return points;
+}
+async function run(task) {
+  playing=true;current=task.generation;
+  mark(0); edges.hidden=task.scene==='static'; edges.className=task.scene;
+  const before=await sync();
+  await post('ready',{generation:current});
+  const rows=[];
+  const base=performance.now()+400;
+  for(let i=1;i<=task.count;i++) {
+    await sleep(Math.max(0,base+(i-1)*task.interval-performance.now()));
+    if(stopped||!valid()) throw Error();
+    const handler=performance.now();mark(i);const styled=performance.now();
+    await new Promise(resolve=>requestAnimationFrame(stamp=>{
+      rows.push([i,handler,styled,stamp,performance.now()]);resolve();
+    }));
+  }
+  await sleep(350);
+  await post('ended',{generation:current});
+  const after=await sync();
+  mark(0);edges.hidden=true;
+  await post('done',{generation:current,rows,before,after});
+  playing=false;
+}
+async function poll() {
+  while (!stopped) {
+    if(armed && !valid()) throw Error();
+    const task=await post('state',{setup:!armed,active:active(),ready:armed&&valid(),generation:current});
+    if(task.stop) return endTest();
+    if(!playing && armed && task.generation>current) run(task).catch(endTest);
+    await sleep(120);
+  }
+}
+start.addEventListener('click',async()=>{
+  if(stopped||!active()) return;
+  try {
+    await document.documentElement.requestFullscreen({navigationUI:'hide'});
+    await screen.orientation.lock('landscape');
+    for (let t=0;t<45&&!valid();t++) await sleep(100);
+    if(!valid()) throw Error();
+    await sleep(500);
+    start.hidden=true;mark(0);armed=true;
+  } catch (error) {await post('failure',{kind:error.name,fullscreen:!!document.fullscreenElement,landscape:innerWidth>innerHeight});endTest();}
+},{once:true});
+for(const e of ['blur','pagehide','visibilitychange','fullscreenchange'])
+  window.addEventListener(e,()=>{if(armed&&!valid()) endTest()});
+setTimeout(endTest,255000);
+poll().catch(endTest);
+</script>
+</html>

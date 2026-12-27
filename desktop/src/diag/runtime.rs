@@ -590,10 +590,20 @@ fn requested_json(snapshot: &Snapshot) -> Json {
                 .map_or(Json::Null, |v| Json::UInt(v as u64)),
         ),
         ("renderer", string("wgpu")),
-        ("backend", string("auto")),
+        ("backend", string(snapshot.presentation.backend())),
         ("present_mode", string("auto_vsync")),
-        ("max_frame_latency", Json::UInt(2)),
-        ("max_frame_latency_source", string("wgpu_default")),
+        (
+            "max_frame_latency",
+            Json::UInt(snapshot.presentation.latency().unwrap_or(2).into()),
+        ),
+        (
+            "max_frame_latency_source",
+            string(if snapshot.presentation.latency().is_some() {
+                "explicit_request"
+            } else {
+                "wgpu_default"
+            }),
+        ),
     ])
 }
 

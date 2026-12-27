@@ -175,6 +175,7 @@ pub struct Snapshot {
     pub error: Option<String>,
     /// Read-only host/display context; unreadable fields serialize as "unknown".
     pub environment: Environment,
+    pub presentation: Presentation,
 }
 
 pub struct FrameView<'a> {
@@ -266,15 +267,44 @@ pub fn validate_session_name(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Startup-only comparisons. There is no IPC command for changing a live device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Presentation {
+    #[default]
+    Default,
+    Vulkan2,
+    Vulkan1,
+    Dx12_2,
+}
+
+impl Presentation {
+    pub fn backend(self) -> &'static str {
+        match self {
+            Self::Default => "auto",
+            Self::Vulkan1 | Self::Vulkan2 => "vulkan",
+            Self::Dx12_2 => "dx12",
+        }
+    }
+    pub fn latency(self) -> Option<u32> {
+        match self {
+            Self::Default => None,
+            Self::Vulkan1 => Some(1),
+            Self::Vulkan2 | Self::Dx12_2 => Some(2),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GuiLaunch {
     pub session: String,
     pub offline: bool,
+    pub presentation: Presentation,
 }
 
 pub fn parse_gui_args<S: AsRef<OsStr>>(args: &[S]) -> Result<Option<GuiLaunch>, String> {
     let mut session: Option<String> = None;
     let mut offline = false;
+    let mut presentation = Presentation::Default;
     let mut i = 1;
     while i < args.len() {
         let Some(arg) = args[i].as_ref().to_str() else {
@@ -283,6 +313,22 @@ pub fn parse_gui_args<S: AsRef<OsStr>>(args: &[S]) -> Result<Option<GuiLaunch>, 
         };
         match arg {
             "--offline" => offline = true,
+            "--presentation" => {
+                if presentation != Presentation::Default {
+                    return Err("duplicate --presentation option".into());
+                }
+                presentation = match args.get(i+1).and_then(|s| s.as_ref().to_str()) {
+                    Some("vulkan-2") => Presentation::Vulkan2,
+                    Some("vulkan-1") => Presentation::Vulkan1,
+                    Some("dx12-2") if cfg!(all(windows, feature="dx12-experiment")) => Presentation::Dx12_2,
+                    Some("dx12-2") => return Err("DX12 requires the Windows dx12-experiment build. Remove --presentation to restore defaults.".into()),
+                    _ => return Err("expected --presentation vulkan-2|vulkan-1|dx12-2".into()),
+                };
+                i += 1;
+            }
+            other if other.starts_with("--presentation=") => {
+                return Err("use --presentation <preset>".into())
+            }
             "--diagnostics" => {
                 if session.is_some() {
                     return Err("duplicate --diagnostics option".into());
@@ -300,7 +346,14 @@ pub fn parse_gui_args<S: AsRef<OsStr>>(args: &[S]) -> Result<Option<GuiLaunch>, 
         }
         i += 1;
     }
-    Ok(session.map(|session| GuiLaunch { session, offline }))
+    if presentation != Presentation::Default && session.is_none() {
+        return Err("--presentation requires --diagnostics <session-name>".into());
+    }
+    Ok(session.map(|session| GuiLaunch {
+        session,
+        offline,
+        presentation,
+    }))
 }
 
 fn valid_target(target: &str) -> bool {
@@ -515,7 +568,7 @@ Commands:
 Output is one line of ASCII JSON. Exit codes:
   0 ok, 2 usage, 3 timeout, 4 unavailable/io, 5 request rejected, 6 protocol
 GUI:
-  touchweave-m0 --diagnostics <session-name> [--offline]
+  touchweave-m0 --diagnostics <session-name> [--offline] [--presentation vulkan-2|vulkan-1|dx12-2]
 ";
 
 pub fn run_cli_to(args: &[String], out: &mut dyn Write) -> i32 {

@@ -512,6 +512,11 @@ fn pump(
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) mod late_frame;
+#[cfg(feature = "timing-probe")]
+pub(crate) mod timing_probe;
+
 pub fn bench(path: &PathBuf, dir: &std::path::Path) -> io::Result<String> {
     let bytes = std::fs::read(path)?;
     let mut count = 0;

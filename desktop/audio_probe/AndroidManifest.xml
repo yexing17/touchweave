@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.touchweave.audiocheck" android:versionCode="1" android:versionName="0.1-test">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="29" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <application android:label="TouchWeave 音频自检" android:allowBackup="false" android:allowAudioPlaybackCapture="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".CheckActivity" android:exported="true" android:excludeFromRecents="true" android:screenOrientation="portrait" />
+        <service android:name=".CheckService" android:foregroundServiceType="mediaProjection" android:exported="false" />
+    </application>
+</manifest>

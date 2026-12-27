@@ -46,7 +46,9 @@
 | `abba-B2` | `priority=0` | 45.782/49.489/52.317 | 77.075/89.021/101.258 |
 | `abba-A2` | 默认 | 46.757/58.952/60.601 | 78.067/94.991/97.935 |
 
-`abba-B1` 的 motion 尾部同样受污染：P95 127.601 ms、max 583.218 ms，且出现单块最多 11 包；其静态与 `abba-B2`、默认 A 组接近。综合看，`priority=0` 没有显示稳定的静态收益，运动数值被运行先后和异常尾部主导，不能得出有效结论；四次运行对 `echo-24m-mem-3` 静态 P50（45.642 ms）的 `fix_comparison` 也均为 fail（劣化 0.14–1.12 ms）。
+**复核更正（2026-12-27）**　A、B 两组请求的编码优先级相同。四次采样的 `capture.meta.json` 均指向同一个 scrcpy-server 4.0，`capture.server.log` 均记录 `OMX.qcom.video.encoder.avc`。[4.0 的 SurfaceEncoder](https://github.com/Genymobile/scrcpy/blob/v4.0/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java#L315-L335) 在这台 Android 10 设备上先设置 `priority=0` 和 `latency=1`，再应用用户参数。B 组只是重写了同一个值。该组只能反映同配置重复运行的离散程度，不能判断启用实时优先级的收益。`latency=0` 的另一次试验比较的是请求值 1 和 0，未核实编码器采纳值。参见 [Android 编码延迟说明](https://developer.android.com/reference/android/media/MediaFormat#KEY_LATENCY)。
+
+`abba-B1` 的运动组 P95 为 127.601 ms，最大值 583.218 ms，出现单块最多 11 包。保留此异常，原因未定。四次运行对 `echo-24m-mem-3` 静态 P50（45.642 ms）的 `fix_comparison` 均为 fail，差距为 0.14–1.12 ms。
 
 ## 测速不确定性与边界
 

@@ -208,6 +208,45 @@ fn gui_diagnostics_flag_requires_valid_session_and_keeps_offline() {
     }
 }
 
+#[test]
+fn presentation_requires_opt_in_and_an_available_preset() {
+    for (name, limit) in [("vulkan-2", 2), ("vulkan-1", 1)] {
+        let launch = diag::parse_gui_args(&[
+            "m0",
+            "--presentation",
+            name,
+            "--offline",
+            "--diagnostics",
+            "check",
+        ])
+        .unwrap()
+        .unwrap();
+        assert!(launch.offline);
+        assert_eq!(launch.presentation.latency(), Some(limit));
+        assert_eq!(launch.presentation.backend(), "vulkan");
+    }
+    let dx = diag::parse_gui_args(&["m0", "--diagnostics", "check", "--presentation", "dx12-2"]);
+    assert_eq!(dx.is_ok(), cfg!(all(windows, feature = "dx12-experiment")));
+    for bad in [
+        &["m0", "--presentation", "vulkan-1"][..],
+        &["m0", "--diagnostics", "check", "--presentation"][..],
+        &["m0", "--diagnostics", "check", "--presentation=dx12-2"][..],
+        &["m0", "--diagnostics", "check", "--presentation", "vulkan-0"][..],
+        &["m0", "--diagnostics", "check", "--presentation", "dx12-1"][..],
+        &[
+            "m0",
+            "--diagnostics",
+            "check",
+            "--presentation",
+            "vulkan-1",
+            "--presentation",
+            "vulkan-2",
+        ][..],
+    ] {
+        assert!(diag::parse_gui_args(bad).is_err());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Runtime / IPC / host semantics
 

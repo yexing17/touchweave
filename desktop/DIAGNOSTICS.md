@@ -70,9 +70,22 @@ stdout 固定为**单行纯 ASCII JSON**（非 ASCII 以 `\uXXXX` 转义，Pytho
 用于区分实际 GUI 实例（非外层启动器）并在报告中标记未知值：
 
 - `instance`：`pid`（实际运行诊断端点的 GUI 进程）、`process_name`（可执行文件名，不含目录）、`started_at_ms`（实际时间毫秒）、`start_id`（`PID-启动微秒`，用于同一实例跨命令核对与重启/PID 复用区分）。`status`、`metrics`、`trace-start`、`trace-stop` 都返回；每个 trace 采样点带 `instance_id`。
-- `status.requested`：`bitrate_mbps`、`max_size`（当前会话请求值，无会话为 `null`）及 `renderer: "wgpu"`、`backend: "auto"`、`present_mode: "auto_vsync"`、`max_frame_latency: 2`（`max_frame_latency_source: "wgpu_default"`，当前未提供切换开关，仅如实报告请求值）。
+- `status.requested` 记录当前会话的 `bitrate_mbps` 和 `max_size`，无活动会话时两者为 `null`。默认图形配置为 `renderer=wgpu`、`backend=auto`、`present_mode=auto_vsync`、`max_frame_latency=2`、`max_frame_latency_source=wgpu_default`。指定 `--presentation` 时将来源标为 `explicit_request`，后端和队列值随所选预设变化。这是请求值，实际排队深度未知。
 - `status.environment`：`backend`（实际 wgpu 后端）、`gpu_class`（`discrete_gpu` / `integrated_gpu` / `virtual_gpu` / `cpu` / `other`）、`refresh_hz`（仅当能对应到本窗口所在显示器时填写）、`window_size`/`display_size`（物理像素二元数组）、`scale`/`native_scale`（三位小数字符串）、`focused`、`minimized`、`fullscreen`、`remote_session`、`session_class`（`local` / `remote_active` / `remote_disconnected`）。无法读取或平台不支持时明确为字符串 `"unknown"`；例如非 Windows、未找到窗口或显示器查询失败。
 - `status.qpc_us` / `metrics.qpc_us` 与 trace 的 `started_qpc_us`/`stopped_qpc_us`：Windows `QueryPerformanceCounter` 微秒（非 Windows 或失败为 `null`），用于和 PresentMon `--qpc_time_ms` 的 `CPUStartQPCTime` 共享时钟窗口对齐。
+
+### Windows 呈现实验
+
+启动诊断时可以附加一次 `--presentation vulkan-2`、`--presentation vulkan-1` 或 `--presentation dx12-2`。后缀表示最大帧延迟请求值，三种预设都使用自动垂直同步。DX12 仅在启用 `dx12-experiment` 的 Windows 构建中提供。预设非法、重复、缺少诊断会话或使用未编入的 DX12 时退出码为 2。后端初始化失败会退出，禁止把静默换后端作为有效对照。
+
+```text
+touchweave-m0.exe --offline --diagnostics test-v1 --presentation vulkan-1
+touchweave-m0.exe --cli test-v1 status
+touchweave-m0.exe --cli test-v1 select demo
+touchweave-m0.exe --cli test-v1 close
+```
+
+用 `status.environment.backend` 核对实际后端。`gpu_class` 相同仍可能对应不同显卡。实验仅影响这次进程，不增加热切换和输入命令。关闭实例，下次去掉 `--presentation` 即恢复该构建的默认选择。正式构建、实验构建及验证边界见 [软件验收记录](USB-SOFTWARE.md)。
 
 ## 分段时延（仅 `--diagnostics`，内存有界，无每帧写盘）
 

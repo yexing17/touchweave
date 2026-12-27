@@ -99,6 +99,22 @@ fn dispatch_frame(
         out
     })
 }
+fn configure_presentation(config: &mut egui_wgpu::WgpuConfiguration, preset: diag::Presentation) {
+    use egui_wgpu::{wgpu, WgpuSetup};
+    let Some(limit) = preset.latency() else {
+        return;
+    };
+    let WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup else {
+        unreachable!("comparison builds always create their own wgpu instance");
+    };
+    setup.instance_descriptor.backends = match preset {
+        diag::Presentation::Dx12_2 => wgpu::Backends::DX12,
+        _ => wgpu::Backends::VULKAN,
+    };
+    config.desired_maximum_frame_latency = Some(limit);
+    config.present_mode = wgpu::PresentMode::AutoVsync;
+}
+
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args_os().collect();
     if diag::is_cli_invocation(&args) {
@@ -110,6 +126,18 @@ fn main() -> eframe::Result {
         .parent()
         .unwrap()
         .to_owned();
+    if args.get(1).is_some_and(|v| v == "--bench-stream") {
+        #[cfg(feature = "timing-probe")]
+        if args.len() == 2 {
+            if let Err(err) = session::timing_probe::measure(&dir) {
+                eprintln!("stream measurement failed: {}", err.kind());
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        eprintln!("--bench-stream requires a timing-probe build and no other options");
+        std::process::exit(2);
+    }
     if args.get(1).is_some_and(|v| v == "--bench") {
         let path = args
             .get(2)
@@ -171,6 +199,11 @@ fn main() -> eframe::Result {
             .with_min_inner_size([720., 470.]),
         ..Default::default()
     };
+    let presentation = diag_launch
+        .as_ref()
+        .map(|launch| launch.presentation)
+        .unwrap_or_default();
+    configure_presentation(&mut opts.wgpu_options, presentation);
     install_alt_hook(&mut opts, alt.clone());
     let result = eframe::run_native(
         "TouchWeave  ·  M0",
@@ -182,7 +215,15 @@ fn main() -> eframe::Result {
             }
             style(&cc.egui_ctx);
             let state = cc.wgpu_render_state.clone().ok_or("需要 wgpu")?;
+            if presentation.latency().is_some() {
+                let actual = state.adapter.get_info().backend;
+                if backend_label(actual) != Some(presentation.backend()) {
+                    return Err("实际图形后端不符。去掉 --presentation 恢复默认设置。".into());
+                }
+                println!("requested_backend={} adapter={actual:?} max_frame_latency_request={} present_mode=auto_vsync", presentation.backend(), presentation.latency().unwrap_or(2));
+            }
             Ok(Box::new(Desktop {
+                presentation,
                 dir,
                 boot,
                 smoke,
@@ -241,6 +282,12 @@ fn main() -> eframe::Result {
     );
     if !session::wait_background(Duration::from_secs(10)) {
         eprintln!("后台清理超时，请检查 ADB 转发与临时服务文件");
+    }
+    if result.is_err() && presentation != diag::Presentation::Default {
+        eprintln!(
+            "{} initialization failed. Remove --presentation to restore defaults.",
+            presentation.backend()
+        );
     }
     result
 }
@@ -591,6 +638,7 @@ impl Target {
     }
 }
 struct Desktop {
+    presentation: diag::Presentation,
     dir: PathBuf,
     boot: Instant,
     smoke: bool,
@@ -1762,17 +1810,22 @@ fn scaled_pixels(width: f32, height: f32, scale: Option<f32>) -> Option<[u32; 2]
     }
 }
 
+fn backend_label(backend: egui_wgpu::wgpu::Backend) -> Option<&'static str> {
+    use egui_wgpu::wgpu::Backend;
+    match backend {
+        Backend::Vulkan => Some("vulkan"),
+        Backend::Metal => Some("metal"),
+        Backend::Dx12 => Some("dx12"),
+        Backend::Gl => Some("gl"),
+        Backend::BrowserWebGpu => Some("browser_webgpu"),
+        _ => None,
+    }
+}
+
 fn host_environment(ctx: &egui::Context, state: &egui_wgpu::RenderState) -> diag::Environment {
     use egui_wgpu::wgpu;
     let info = state.adapter.get_info();
-    let backend = match info.backend {
-        wgpu::Backend::Vulkan => Some("vulkan".to_owned()),
-        wgpu::Backend::Metal => Some("metal".to_owned()),
-        wgpu::Backend::Dx12 => Some("dx12".to_owned()),
-        wgpu::Backend::Gl => Some("gl".to_owned()),
-        wgpu::Backend::BrowserWebGpu => Some("browser_webgpu".to_owned()),
-        _ => None,
-    };
+    let backend = backend_label(info.backend).map(str::to_owned);
     let gpu_class = match info.device_type {
         wgpu::DeviceType::DiscreteGpu => Some("discrete_gpu".to_owned()),
         wgpu::DeviceType::IntegratedGpu => Some("integrated_gpu".to_owned()),
@@ -1897,6 +1950,7 @@ impl diag::Host for DiagHost<'_> {
             displayed_frame_ready,
             error,
             environment: host_environment(self.ctx, &self.desktop.state),
+            presentation: self.desktop.presentation,
         }
     }
     fn devices(&mut self) -> Vec<diag::DeviceEntry> {
@@ -2104,6 +2158,31 @@ impl eframe::App for Desktop {
             }
             ctx.request_repaint_after(Duration::from_millis(50));
         }
+    }
+}
+
+#[test]
+fn presentation_only_pins_the_requested_backend_and_queue_hint() {
+    use diag::Presentation::*;
+    use egui_wgpu::{
+        wgpu::{Backends, PresentMode},
+        WgpuConfiguration, WgpuSetup,
+    };
+    for (choice, expected, request) in [
+        (Vulkan2, Backends::VULKAN, 2),
+        (Vulkan1, Backends::VULKAN, 1),
+        (Dx12_2, Backends::DX12, 2),
+    ] {
+        let mut config = WgpuConfiguration::default();
+        configure_presentation(&mut config, Default);
+        assert_eq!(config.desired_maximum_frame_latency, None);
+        configure_presentation(&mut config, choice);
+        assert_eq!(config.desired_maximum_frame_latency, Some(request));
+        let WgpuSetup::CreateNew(new) = config.wgpu_setup else {
+            panic!("expected a new instance")
+        };
+        assert_eq!(new.instance_descriptor.backends, expected);
+        assert_eq!(config.present_mode, PresentMode::AutoVsync);
     }
 }
 
