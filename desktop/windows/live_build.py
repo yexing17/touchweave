@@ -11,7 +11,51 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
+import build_variant
 from presentation_probe import PIN, patch
+
+
+def variant_arguments(parser):
+    """Add Cargo release-profile variant overrides (#51 / OPT-3)."""
+    parser.add_argument(
+        "--lto", default=None,
+        help="Cargo release lto override: off/false, thin, or fat/true",
+    )
+    parser.add_argument(
+        "--codegen-units", type=int, default=None,
+        help="Cargo release codegen-units override (1-256)",
+    )
+    parser.add_argument(
+        "--opt-level", default=None,
+        help="Cargo release opt-level override: 0-3, s, or z",
+    )
+    parser.add_argument(
+        "--variant-label", default=None,
+        help="distinguishable variant label (default: derived or baseline)",
+    )
+
+
+def resolve_cli_variant(args, env=None):
+    return build_variant.resolve_variant(
+        {
+            "lto": getattr(args, "lto", None),
+            "codegen_units": getattr(args, "codegen_units", None),
+            "opt_level": getattr(args, "opt_level", None),
+            "label": getattr(args, "variant_label", None),
+        },
+        env=env,
+    )
+
+
+def cargo_manifest(base_text, variant=None):
+    """Compose the generated Cargo.toml with patches and profile overrides."""
+    text = (
+        base_text
+        + '\n[dependencies.windows-sys]\nversion = "=0.61.2"\nfeatures = ["Win32_Media_Audio", "Win32_Security_Cryptography"]\n'
+        + '\n[patch.crates-io]\negui-wgpu = { path = "renderer" }\n'
+    )
+    profile = (variant or {}).get("profile") or {}
+    return build_variant.apply_profile_overrides(text, profile)
 
 
 def renderer(dep, dest):
@@ -378,16 +422,16 @@ def paint_source(src):
     )
 
 
-def build(dep, dest, target):
+def build(dep, dest, target, variant=None):
+    if variant is None:
+        variant = build_variant.resolve_variant({}, env={})
     dest.mkdir(parents=True, exist_ok=False)
     renderer(dep, dest / "renderer")
     shutil.copytree(ROOT / "src", dest / "src")
     shutil.copy2(ROOT / "Cargo.lock", dest / "Cargo.lock")
     cargo = dest / "Cargo.toml"
     cargo.write_text(
-        (ROOT / "Cargo.toml").read_text("utf8")
-        + '\n[dependencies.windows-sys]\nversion = "=0.61.2"\nfeatures = ["Win32_Media_Audio", "Win32_Security_Cryptography"]\n'
-        + '\n[patch.crates-io]\negui-wgpu = { path = "renderer" }\n',
+        cargo_manifest((ROOT / "Cargo.toml").read_text("utf8"), variant),
         encoding="utf8",
     )
     application(dest / "src")
@@ -420,10 +464,20 @@ def build(dep, dest, target):
     shutil.copy2(target / "release/touchweave-m0.exe", stage)
     for name in ("avcodec-62.dll", "avutil-60.dll", "swresample-6.dll", "demo.twv"):
         shutil.copy2(ROOT / "target/m0-win64" / name, stage)
+    build_variant.write_marker(stage, variant)
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for key in ("dep", "dest", "target"):
         p.add_argument("--" + key, required=True, type=Path)
-    build(**{k: v.resolve() for k, v in vars(p.parse_args()).items()})
+    variant_arguments(p)
+    args = p.parse_args()
+    try:
+        variant = resolve_cli_variant(args)
+    except ValueError as exc:
+        p.error(str(exc))
+    build(
+        dep=args.dep.resolve(), dest=args.dest.resolve(),
+        target=args.target.resolve(), variant=variant,
+    )
