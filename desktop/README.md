@@ -125,6 +125,21 @@ Windows 助手 `desktop/uia_start_probe.cs` 由工具按需用系统 .NET Framew
 - `synthetic=true` 或含 `offline_probe` 的样本不会成为验收证据（`acceptance_eligible=false`），报告顶部会标明。
 - `verify.py` 会拒绝 `-n <= 0`，并校验首次/首页探针的 `home_ms`、`home_gpu_ms` 与解码探针的 `frames=180`、`first_ms`、`decode_fps`；缺失字段记为失败样本而不是静默丢弃。完整字段示例见 `desktop/tests/fixtures/synthetic-example.json`。
 
+### 包体归因与变体构建（#51 · OPT-3 / OPT-01）
+
+`desktop/package_report.py` 只做测量与归因，不删除任何组件、不改变默认功能，也不实施 FFmpeg 裁剪。输入为打包 staging 目录（`desktop/target/m0-win64` 或最终 version-dir）与最终单文件 EXE，输出 `touchweave.package.v1` JSON 报告；重复运行同一输入结果一致。推荐写入忽略目录 `desktop/target/package/package-report.json`，公开材料只保留脱敏摘要。
+
+```text
+# 归因报告（合成夹具测试见 desktop/tests/test_package_report.py；--out 自动创建父目录）
+python -I desktop/package_report.py --stage desktop/target/m0-win64 --exe bin/TouchWeave-<sha>-Windows-x64.exe --build-info desktop/target/<work>/build-info.json --format json --out desktop/target/package/package-report.json
+# 配套 APK / 精简包单列，不并入完整离线包预算与磁盘合计
+python -I desktop/package_report.py --stage desktop/target/m0-win64 --exe bin/TouchWeave-<sha>-Windows-x64.exe --apk bin/TouchWeave-AppAudio-<id>.apk --slim bin/TouchWeave-slim-<id>.exe --out desktop/target/package/package-report.json
+```
+
+- 归因口径：找到单文件内嵌 `payload.zip` 时，以全部 zip 成员为归因清单，每个成员只归入一个组件（主程序、启动器/PE 容器、FFmpeg 各库、ADB 三件套、`scrcpy-server`、演示/媒体、文档与许可、未知文件 `other`），使用 `ZipInfo.file_size` 与 `compress_size` 精确字节；staging 目录用于交叉核对（`crosscheck` 列出仅 staging / 仅 payload / 大小不符 / README.md↔README.txt 等别名匹配），`build-variant.json`、`home.ppm`、`smoke.ppm` 等非 payload 文件不计入。`ranking` 按压缩字节占比降序。ZIP 头/中央目录/尾记录列在 `unattributed`，EXE 中其余编译启动器与 PE 容器字节列在 `launcher`（不能进一步拆分）。找不到内嵌 zip 时按 staging 逐文件 raw DEFLATE level 9 估算并估算 ZIP 头，误差不确定度在 `method.error_note` 说明并吸收在 `launcher` 剩余中；估算 payload 大于 EXE 直接报错。可选 `--build-info` 与 `build.py` 写出的 `build-info.json` 核对总字节、EXE 摘要与每文件 SHA。
+- 核对与预算：`reconciliation` 要求组件展开总和等于 payload 展开总和、组件压缩总和加容器差额等于 EXE 实际大小、残差为 0；`budgets` 沿用 perf 预算格式（`value_max`，按原始字节判定压缩 ≤ 20 MiB、展开 ≤ 50 MiB，`value_bytes`/`value_mib` 并列），`cache_mib` 与 `expanded_mib` 相同、`total_disk_mib` 为 EXE + 单份展开缓存（只计一次，缓存取 payload 成员，不含运行时调试 ppm）。`compliance` 列出离线能力必需组件与许可说明是否齐全，`trimming_assessment` 仅供评估、`implemented=false`。
+- 变体构建：`desktop/windows/live_build.py` 接受 `--lto`（`off/false`、`thin`、`fat/true`）、`--codegen-units`（1–256）、`--opt-level`（0–3、`s`、`z`）及 `--variant-label`，也可用环境变量 `TW_BUILD_LTO`、`TW_BUILD_CODEGEN_UNITS`、`TW_BUILD_OPT_LEVEL`、`TW_BUILD_VARIANT_LABEL`（CLI 优先）。覆盖只写入生成的独立 `Cargo.toml` 的 `[profile.release]`，不改仓库默认 profile、不预设采用结论；未覆盖时为 `baseline`，与现有输出名一致。非基线变体在 staging 写入 `build-variant.json`，`build.py` 默认输出名附加 `-<variant>`（如 `TouchWeave-<sha>-lto-fat-cgu1-optz-Windows-x64.exe`），也可用 `--variant-label` 指定并记入 `build-info.json`。机制测试见 `desktop/tests/test_build_variant.py`；本任务未实际跑完整变体编译。
+
 ### 正常桌面实测步骤（T39 / T42）
 
 1. 固定同一台 Windows x64 参考机、系统与构建提交、手机、码率、分辨率和刷新率；在 `environment` 记录 `machine`、`os`、`display_hz`。旧版与新版分别测量，USB 与无线分别分组；每份公开材料只保留脱敏摘要。

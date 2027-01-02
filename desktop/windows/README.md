@@ -26,6 +26,8 @@
 
 `live_build.py` 仅在新目录生成实验源码和独立 Cargo 清单，核对缓存中的 egui-wgpu 0.31.1 源码摘要。DX12 先获取交换链图像，再由绘制回调从同一会话选择新帧。冻结、取消、代次和尺寸变化受检查。实际绘制的图像用于下一次诊断和冻结。Immediate 启动前查询当前 Surface 支持情况。未启用 `timing-probe`，没有人工等待、逐帧日志、诊断手机服务或屏幕计时测试页。稳定客户端、已有版本和 Cargo 原始依赖不变。
 
+对照实验构建可选 `--lto`（`off/false`、`thin`、`fat/true`）、`--codegen-units`、`--opt-level`、`--variant-label`，或对应的 `TW_BUILD_LTO` / `TW_BUILD_CODEGEN_UNITS` / `TW_BUILD_OPT_LEVEL` / `TW_BUILD_VARIANT_LABEL` 环境变量；覆盖只写入生成的独立 `Cargo.toml` 的 `[profile.release]`，默认 `baseline` 与现有产物命名不变。非基线变体在 staging 写入 `build-variant.json`，`build.py` 据此（或 `--variant-label`）在默认输出名附加 `-<variant>` 并记录到 `build-info.json`。未实际执行变体编译对照。
+
 ## 本机复跑
 
 依赖 Windows x64、.NET Framework 4.x 编译器、Rust、Python、上一轮已准备的完整 `desktop/target/m0-win64/` 资源、带 DX12 依赖的本地 Cargo 缓存与固定的 `bin/m0-tools/upstream/scrcpy-win64-v4.0.zip`。下面从工作区根目录运行，输出目录必须是新路径。

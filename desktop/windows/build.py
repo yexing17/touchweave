@@ -27,7 +27,11 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import build_variant
+
 UPSTREAM_PIN = "75dbeb5b00e6f64292f26f70900ae55ca397786bdfb0b9bbeb481a0549047457"
+BUILD_VARIANT = "build-variant.json"
 UPSTREAM_MEMBERS = [
     "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll",
     "avcodec-62.dll", "avutil-60.dll", "swresample-6.dll", "scrcpy-server",
@@ -165,6 +169,9 @@ def main():
     parser.add_argument("--app-version", default=None, help="app version (default: parsed from desktop/Cargo.toml)")
     parser.add_argument("--extra-file", action="append", default=[], metavar="NAME=PATH",
                         help="additional payload file (repeatable)")
+    parser.add_argument("--variant-label", default=None,
+                        help="build variant label recorded in output naming/info "
+                             "(overrides build-variant.json in the version dir)")
     parser.add_argument("--dry-run", action="store_true", help="validate inputs and render launcher; write nothing")
     args = parser.parse_args()
     args.repo = repo
@@ -192,10 +199,30 @@ def main():
     ]
     old_before = snapshot_paths(old_files)
 
+    try:
+        marker = build_variant.read_marker(args.version_dir)
+    except ValueError as exc:
+        fail(str(exc))
+    if args.variant_label is not None:
+        try:
+            variant_label = build_variant.validate_label(args.variant_label)
+        except ValueError as exc:
+            fail(str(exc))
+        variant_profile = dict(marker.get("profile", {})) if marker else {}
+        variant_source = "--variant-label"
+    elif marker is not None:
+        variant_label = marker["label"]
+        variant_profile = dict(marker.get("profile", {}))
+        variant_source = BUILD_VARIANT
+    else:
+        variant_label = "baseline"
+        variant_profile = {}
+        variant_source = "default"
+
     out = (args.out if args.out is not None
-           else repo / "bin" / ("TouchWeave-%s-Windows-x64.exe" % sha)).resolve()
+           else repo / "bin" / build_variant.output_exe_name(sha, variant_label)).resolve()
     work_dir = (args.work_dir if args.work_dir is not None
-                else here / ("work-%s" % sha)).resolve()
+                else here / build_variant.output_work_dir_name(sha, variant_label)).resolve()
     for label, path in (("output", out), ("work dir", work_dir)):
         rp = path.resolve()
         if rp in (old_out_58, old_out_755) or any(rp == d or d in rp.parents for d in old_dirs):
@@ -324,6 +351,11 @@ def main():
     plan = {
         "sha": sha,
         "app_version": app_version,
+        "variant": {
+            "label": variant_label,
+            "profile": variant_profile,
+            "source": variant_source,
+        },
         "out": str(out.relative_to(repo)) if repo in out.parents else str(out),
         "work_dir": str(work_dir.relative_to(repo)) if repo in work_dir.parents else str(work_dir),
         "cache_root": "%LOCALAPPDATA%\\TouchWeave\\Desktop\\" + sha,
